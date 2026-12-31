@@ -1,20 +1,33 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Layers, Link2, Upload, X } from "lucide-react";
+import {
+  AlertCircle,
+  BarChart3,
+  CheckCircle2,
+  Film,
+  Layers,
+  Link2,
+  Upload,
+  X,
+} from "lucide-react";
 import { StatusPill } from "@/components/ui/primitives";
 import { ComposerTab } from "@/components/ComposerTab";
+import { VideosTab } from "@/components/VideosTab";
 import { QueueTab } from "@/components/QueueTab";
+import { AnalyticsTab } from "@/components/AnalyticsTab";
 import { AccountsTab } from "@/components/AccountsTab";
 import {
   Account,
   HealthInfo,
   MediaAsset,
+  MediaLibraryItem,
   Post,
   fetchAccounts,
   fetchHealth,
+  fetchMediaLibrary,
   fetchPosts,
 } from "@/lib/api";
 
-type TabKey = "composer" | "queue" | "accounts";
+type TabKey = "composer" | "videos" | "queue" | "analytics" | "accounts";
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>("composer");
@@ -23,20 +36,23 @@ export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [configured, setConfigured] = useState<Record<string, boolean>>({});
   const [posts, setPosts] = useState<Post[]>([]);
+  const [media, setMedia] = useState<MediaLibraryItem[]>([]);
   const [activeMedia, setActiveMedia] = useState<MediaAsset | null>(null);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [h, accRes, postRes] = await Promise.all([
+      const [h, accRes, postRes, mediaRes] = await Promise.all([
         fetchHealth(),
         fetchAccounts(),
         fetchPosts(),
+        fetchMediaLibrary(),
       ]);
       setHealth(h);
       setAccounts(accRes.accounts);
       setConfigured(accRes.configured);
       setPosts(postRes.posts);
+      setMedia(mediaRes.media);
     } catch {
       // Backend mungkin belum berjalan saat dev UI terpisah
     }
@@ -46,6 +62,15 @@ export default function App() {
     try {
       const res = await fetchPosts();
       setPosts(res.posts);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshMedia = useCallback(async () => {
+    try {
+      const res = await fetchMediaLibrary();
+      setMedia(res.media);
     } catch {
       // ignore
     }
@@ -65,7 +90,13 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const qTab = params.get("tab");
-    if (qTab === "composer" || qTab === "queue" || qTab === "accounts") {
+    if (
+      qTab === "composer" ||
+      qTab === "videos" ||
+      qTab === "queue" ||
+      qTab === "analytics" ||
+      qTab === "accounts"
+    ) {
       setTab(qTab);
     }
     const connected = params.get("connected");
@@ -110,8 +141,12 @@ export default function App() {
               error_message: (msg.payload.error as string) ?? prev.error_message,
             };
           });
+          refreshMedia();
           refreshPosts();
-        } else if (msg.type.startsWith("post.") || msg.type.startsWith("job.")) {
+        } else if (msg.type.startsWith("post.")) {
+          refreshPosts();
+          refreshMedia();
+        } else if (msg.type.startsWith("job.")) {
           refreshPosts();
         } else if (msg.type.startsWith("account.")) {
           refreshAccounts();
@@ -122,7 +157,7 @@ export default function App() {
     };
     es.onerror = () => setSseOnline(false);
     return () => es.close();
-  }, [refreshAccounts, refreshPosts]);
+  }, [refreshAccounts, refreshMedia, refreshPosts]);
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -183,18 +218,20 @@ export default function App() {
       {/* Main Layout */}
       <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-4 py-6 md:grid-cols-[200px_1fr]">
         {/* Sidebar */}
-        <nav className="flex flex-row gap-1 md:flex-col">
+        <nav className="flex flex-row gap-1 overflow-x-auto md:flex-col">
           {(
             [
               { key: "composer", label: "Composer", icon: Upload },
+              { key: "videos", label: "Videos", icon: Film },
               { key: "queue", label: "Queue & Calendar", icon: Layers },
+              { key: "analytics", label: "Analytics", icon: BarChart3 },
               { key: "accounts", label: "Accounts", icon: Link2 },
             ] as const
           ).map(({ key, label, icon: Icon }) => (
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`flex items-center justify-between rounded-md px-3 py-2 text-left text-sm transition-colors ${
+              className={`flex shrink-0 items-center justify-between rounded-md px-3 py-2 text-left text-sm transition-colors ${
                 tab === key
                   ? "bg-muted font-medium text-foreground"
                   : "text-muted-foreground hover:bg-card hover:text-foreground"
@@ -204,6 +241,11 @@ export default function App() {
                 <Icon className="h-4 w-4" />
                 {label}
               </span>
+              {key === "videos" && media.length > 0 && (
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {media.length}
+                </span>
+              )}
               {key === "queue" && posts.length > 0 && (
                 <span className="font-mono text-[10px] text-muted-foreground">
                   {posts.length}
@@ -219,16 +261,31 @@ export default function App() {
         </nav>
 
         {/* Content */}
-        <main>
+        <main className="min-w-0">
           {tab === "composer" && (
             <ComposerTab
               accounts={accounts}
               activeMedia={activeMedia}
-              onMediaChange={setActiveMedia}
+              onMediaChange={(asset) => {
+                setActiveMedia(asset);
+                if (asset) refreshMedia();
+              }}
               onPostCreated={() => {
                 refreshPosts();
+                refreshMedia();
                 setTab("queue");
               }}
+              onGoAccounts={() => setTab("accounts")}
+            />
+          )}
+
+          {tab === "videos" && (
+            <VideosTab
+              media={media}
+              posts={posts}
+              accounts={accounts}
+              onRefreshMedia={refreshMedia}
+              onRefreshPosts={refreshPosts}
               onGoAccounts={() => setTab("accounts")}
             />
           )}
@@ -236,6 +293,8 @@ export default function App() {
           {tab === "queue" && (
             <QueueTab posts={posts} onRefresh={refreshPosts} />
           )}
+
+          {tab === "analytics" && <AnalyticsTab />}
 
           {tab === "accounts" && (
             <AccountsTab

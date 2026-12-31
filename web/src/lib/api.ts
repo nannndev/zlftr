@@ -24,6 +24,11 @@ export interface MediaAsset {
   cleaned_at?: string;
 }
 
+export interface MediaLibraryItem extends MediaAsset {
+  post_count: number;
+  published_count: number;
+}
+
 export interface Account {
   id: string;
   platform: PlatformName;
@@ -123,6 +128,39 @@ export async function deletePost(id: string): Promise<void> {
   await handleJSON(await fetch(`/api/posts/${id}`, { method: "DELETE" }));
 }
 
+export async function updatePost(
+  id: string,
+  payload: {
+    title?: string;
+    caption?: string;
+    hashtags?: string;
+    scheduled_at?: string;
+  }
+): Promise<{ id: string; status: string }> {
+  return handleJSON(
+    await fetch(`/api/posts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+}
+
+export async function deployPost(
+  id: string,
+  payload?: {
+    targets?: { account_id: string; options?: Record<string, unknown> }[];
+  }
+): Promise<{ id: string; status: string; deployed_jobs: number }> {
+  return handleJSON(
+    await fetch(`/api/posts/${id}/deploy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload ?? {}),
+    })
+  );
+}
+
 export async function retryJob(id: string): Promise<void> {
   await handleJSON(await fetch(`/api/jobs/${id}/retry`, { method: "POST" }));
 }
@@ -131,8 +169,38 @@ export async function fetchJobLogs(id: string): Promise<{ logs: JobLog[] }> {
   return handleJSON(await fetch(`/api/jobs/${id}/logs`));
 }
 
+export async function fetchMediaLibrary(params?: {
+  status?: string;
+  q?: string;
+}): Promise<{ media: MediaLibraryItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.q) qs.set("q", params.q);
+  const query = qs.toString();
+  return handleJSON(await fetch(`/api/media${query ? `?${query}` : ""}`));
+}
+
 export async function fetchMedia(id: string): Promise<MediaAsset> {
   return handleJSON(await fetch(`/api/media/${id}`));
+}
+
+export async function deleteMedia(
+  id: string,
+  force = true
+): Promise<{ id: string; deleted: boolean }> {
+  return handleJSON(
+    await fetch(`/api/media/${id}${force ? "?force=true" : ""}`, {
+      method: "DELETE",
+    })
+  );
+}
+
+export async function retranscodeMedia(
+  id: string
+): Promise<{ id: string; status: string }> {
+  return handleJSON(
+    await fetch(`/api/media/${id}/retranscode`, { method: "POST" })
+  );
 }
 
 export function uploadMediaWithProgress(

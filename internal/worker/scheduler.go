@@ -68,11 +68,13 @@ func (s *Scheduler) Start(ctx context.Context) {
 	jobTicker := time.NewTicker(5 * time.Second)
 	cleanTicker := time.NewTicker(30 * time.Second)
 	refreshTicker := time.NewTicker(1 * time.Hour)
+	analyticsTicker := time.NewTicker(30 * time.Minute)
 	defer jobTicker.Stop()
 	defer cleanTicker.Stop()
 	defer refreshTicker.Stop()
+	defer analyticsTicker.Stop()
 
-	log.Println("worker scheduler berjalan (poll 5d, cleaner 30d, token refresher 1j)")
+	log.Println("worker scheduler berjalan (poll 5d, cleaner 30d, analytics 30m, token refresher 1j)")
 
 	// Jalankan satu kali saat startup
 	s.tickTranscode(ctx)
@@ -91,6 +93,8 @@ func (s *Scheduler) Start(ctx context.Context) {
 			s.tickCleanup(ctx)
 		case <-refreshTicker.C:
 			s.refreshExpiringTokens(ctx)
+		case <-analyticsTicker.C:
+			s.tickAnalytics(ctx)
 		}
 	}
 }

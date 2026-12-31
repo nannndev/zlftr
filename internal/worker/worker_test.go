@@ -52,6 +52,16 @@ func (m *mockProvider) PollStatus(context.Context, platform.PublishRequest, stri
 	}, nil
 }
 
+func (m *mockProvider) FetchVideoMetrics(context.Context, string, string) (platform.VideoMetrics, error) {
+	return platform.VideoMetrics{
+		Views:    1000,
+		Likes:    80,
+		Comments: 10,
+		Shares:   5,
+		Saves:    5,
+	}, nil
+}
+
 func TestPublisherTwoStepAndAutoCleanup(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Config{
@@ -132,5 +142,26 @@ func TestPublisherTwoStepAndAutoCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(localFile); !os.IsNotExist(err) {
 		t.Fatalf("file lokal seharusnya sudah terhapus oleh cleaner")
+	}
+
+	// Step 4: Analytics sync mengambil metrik dari mockProvider & mengisi post_metrics + analytics_snapshots
+	synced, errs := sched.SyncAnalytics(ctx)
+	if synced != 1 || errs != 0 {
+		t.Fatalf("SyncAnalytics gagal: synced=%d errs=%d", synced, errs)
+	}
+	var views int64
+	var engRate float64
+	if err := store.QueryRow(`SELECT views, engagement_rate FROM post_metrics WHERE publish_job_id = 'j1'`).Scan(&views, &engRate); err != nil {
+		t.Fatalf("post_metrics tidak ditemukan: %v", err)
+	}
+	if views != 1000 || engRate != 10.0 {
+		t.Fatalf("post_metrics tidak sesuai: views=%d engRate=%v", views, engRate)
+	}
+	var snapViews int64
+	if err := store.QueryRow(`SELECT views FROM analytics_snapshots WHERE platform = 'instagram'`).Scan(&snapViews); err != nil {
+		t.Fatalf("analytics_snapshots tidak ditemukan: %v", err)
+	}
+	if snapViews != 1000 {
+		t.Fatalf("analytics_snapshots views=%d, harap 1000", snapViews)
 	}
 }

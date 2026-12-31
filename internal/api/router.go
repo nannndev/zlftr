@@ -58,16 +58,25 @@ func NewRouter(d Deps) http.Handler {
 		r.Handle("/events", d.Broker)
 
 		// Media pipeline
+		r.Get("/media", listMediaHandler(d.DB))
 		r.Post("/media/upload", uploadMediaHandler(d))
 		r.Get("/media/{id}", getMediaHandler(d.DB))
+		r.Delete("/media/{id}", deleteMediaHandler(d))
+		r.Post("/media/{id}/retranscode", retranscodeMediaHandler(d))
 		r.Get("/media/{id}/stream", streamMediaHandler(d.DB))
 
 		// Posts & Publish Jobs
 		r.Get("/posts", listPostsHandler(d.DB))
 		r.Post("/posts", createPostHandler(d.DB, d.Broker))
+		r.Patch("/posts/{id}", updatePostHandler(d.DB, d.Broker))
+		r.Post("/posts/{id}/deploy", deployPostHandler(d.DB, d.Broker))
 		r.Delete("/posts/{id}", deletePostHandler(d.DB, d.Broker))
 		r.Post("/jobs/{id}/retry", retryJobHandler(d.DB, d.Broker))
 		r.Get("/jobs/{id}/logs", listJobLogsHandler(d.DB))
+
+		// Analytics
+		r.Get("/analytics/overview", analyticsOverviewHandler(d.DB))
+		r.Post("/analytics/sync", syncAnalyticsHandler(d))
 
 		// Accounts & OAuth 2.0
 		r.Get("/accounts", listAccountsHandler(d))

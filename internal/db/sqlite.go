@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -34,12 +36,26 @@ func OpenSQLite(dbPath string) (*sql.DB, error) {
 }
 
 func runMigrations(conn *sql.DB) error {
-	schema, err := migrationFiles.ReadFile("migrations/001_init.sql")
+	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
-		return fmt.Errorf("baca migrasi awal: %w", err)
+		return fmt.Errorf("baca direktori migrasi: %w", err)
 	}
-	if _, err := conn.Exec(string(schema)); err != nil {
-		return fmt.Errorf("eksekusi migrasi awal: %w", err)
+	var names []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		schema, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			return fmt.Errorf("baca migrasi %s: %w", name, err)
+		}
+		if _, err := conn.Exec(string(schema)); err != nil {
+			return fmt.Errorf("eksekusi migrasi %s: %w", name, err)
+		}
 	}
 	return nil
 }

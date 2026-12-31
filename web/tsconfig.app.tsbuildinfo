@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/accountstab.tsx","./src/components/composertab.tsx","./src/components/queuetab.tsx","./src/components/ui/primitives.tsx","./src/lib/api.ts","./src/lib/utils.ts"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/accountstab.tsx","./src/components/analyticstab.tsx","./src/components/composertab.tsx","./src/components/queuetab.tsx","./src/components/videostab.tsx","./src/components/ui/primitives.tsx","./src/lib/api.ts","./src/lib/utils.ts"],"version":"5.9.3"}

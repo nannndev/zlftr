@@ -2,9 +2,32 @@ package platform
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 )
+
+type VideoMetrics struct {
+	Views    int64
+	Likes    int64
+	Comments int64
+	Shares   int64
+	Saves    int64
+}
+
+// MetricsProvider adalah antarmuka opsional untuk mengambil metrik performa video dari platform.
+type MetricsProvider interface {
+	FetchVideoMetrics(ctx context.Context, accessToken, platformPostID string) (VideoMetrics, error)
+}
+
+// ComputeEngagementRate menghitung persentase engagement (likes+comments+shares+saves)/views*100.
+func ComputeEngagementRate(m VideoMetrics) float64 {
+	if m.Views <= 0 {
+		return 0
+	}
+	rate := float64(m.Likes+m.Comments+m.Shares+m.Saves) / float64(m.Views) * 100.0
+	return math.Round(rate*100) / 100
+}
 
 type PublishRequest struct {
 	JobID             string

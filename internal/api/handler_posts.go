@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -219,6 +220,238 @@ func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			"scheduled_at": schedStr,
 			"job_ids":      jobIDs,
 		})
+	}
+}
+
+func updatePostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		id := chi.URLParam(r, "id")
+
+		var (
+			title, caption, hashtags, scheduledAt, status string
+		)
+		err := db.QueryRowContext(ctx, `
+			SELECT title, caption, hashtags, scheduled_at, status
+			FROM posts WHERE id = ?
+		`, id).Scan(&title, &caption, &hashtags, &scheduledAt, &status)
+		if err == sql.ErrNoRows {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "post tidak ditemukan"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		var body struct {
+			Title       *string `json:"title"`
+			Caption     *string `json:"caption"`
+			Hashtags    *string `json:"hashtags"`
+			ScheduledAt *string `json:"scheduled_at"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload JSON tidak valid"})
+			return
+		}
+
+		if body.Title != nil {
+			trimmed := strings.TrimSpace(*body.Title)
+			if trimmed == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title tidak boleh kosong"})
+				return
+			}
+			title = trimmed
+		}
+		if body.Caption != nil {
+			caption = *body.Caption
+		}
+		if body.Hashtags != nil {
+			hashtags = *body.Hashtags
+		}
+		scheduleChanged := false
+		if body.ScheduledAt != nil && strings.TrimSpace(*body.ScheduledAt) != "" {
+			scheduledAt = parseScheduleTime(*body.ScheduledAt).UTC().Format(sqliteTimeLayout)
+			scheduleChanged = true
+		}
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		_, err = tx.ExecContext(ctx, `
+			UPDATE posts
+			SET title = ?, caption = ?, hashtags = ?, scheduled_at = ?, updated_at = CURRENT_TIMESTAMP
+			WHERE id = ?
+		`, title, caption, hashtags, scheduledAt, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		if scheduleChanged {
+			_, err = tx.ExecContext(ctx, `
+				UPDATE publish_jobs
+				SET next_run_at = ?, updated_at = CURRENT_TIMESTAMP
+				WHERE post_id = ? AND status = 'pending'
+			`, scheduledAt, id)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		payload := map[string]any{
+			"id":           id,
+			"title":        title,
+			"caption":      caption,
+			"hashtags":     hashtags,
+			"scheduled_at": scheduledAt,
+			"status":       status,
+		}
+		if broker != nil {
+			broker.Publish(Event{Type: "post.updated", Payload: payload})
+		}
+		writeJSON(w, http.StatusOK, payload)
+	}
+}
+
+func deployPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		id := chi.URLParam(r, "id")
+
+		var exists int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM posts WHERE id = ?`, id).Scan(&exists); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if exists == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "post tidak ditemukan"})
+			return
+		}
+
+		var body struct {
+			Targets []struct {
+				AccountID string         `json:"account_id"`
+				Options   map[string]any `json:"options"`
+			} `json:"targets"`
+		}
+		if r.Body != nil {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload JSON tidak valid"})
+				return
+			}
+		}
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		_, err = tx.ExecContext(ctx, `
+			UPDATE posts
+			SET scheduled_at = CURRENT_TIMESTAMP,
+			    status = 'scheduled',
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE id = ?
+		`, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		// Reset job pending/failed agar langsung dieksekusi scheduler
+		_, err = tx.ExecContext(ctx, `
+			UPDATE publish_jobs
+			SET status = CASE WHEN platform_container_id IS NOT NULL AND platform_container_id != '' THEN 'polling' ELSE 'pending' END,
+			    attempt_count = 0,
+			    next_run_at = CURRENT_TIMESTAMP,
+			    locked_at = NULL,
+			    last_error = NULL,
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE post_id = ? AND status IN ('pending', 'failed')
+		`, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		addedJobIDs := make([]string, 0, len(body.Targets))
+		for _, t := range body.Targets {
+			if strings.TrimSpace(t.AccountID) == "" {
+				continue
+			}
+			var plat string
+			if err := tx.QueryRowContext(ctx, `SELECT platform FROM accounts WHERE id = ?`, t.AccountID).Scan(&plat); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "akun tujuan tidak ditemukan: " + t.AccountID})
+				return
+			}
+			optsBytes := []byte("{}")
+			if len(t.Options) > 0 {
+				if raw, err := json.Marshal(t.Options); err == nil {
+					optsBytes = raw
+				}
+			}
+
+			var existingID, existingStatus string
+			err := tx.QueryRowContext(ctx, `
+				SELECT id, status FROM publish_jobs WHERE post_id = ? AND account_id = ?
+			`, id, t.AccountID).Scan(&existingID, &existingStatus)
+			if err == nil {
+				if existingStatus == "pending" || existingStatus == "failed" {
+					_, _ = tx.ExecContext(ctx, `
+						UPDATE publish_jobs
+						SET platform_options_json = ?,
+						    status = 'pending',
+						    attempt_count = 0,
+						    next_run_at = CURRENT_TIMESTAMP,
+						    locked_at = NULL,
+						    last_error = NULL,
+						    updated_at = CURRENT_TIMESTAMP
+						WHERE id = ?
+					`, string(optsBytes), existingID)
+				}
+				continue
+			}
+
+			jobID := uuid.NewString()
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO publish_jobs (id, post_id, account_id, platform, platform_options_json, status, next_run_at)
+				VALUES (?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP)
+			`, jobID, id, t.AccountID, plat, string(optsBytes))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "gagal menambah target deploy: " + err.Error()})
+				return
+			}
+			addedJobIDs = append(addedJobIDs, jobID)
+		}
+
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		payload := map[string]any{
+			"id":            id,
+			"status":        "scheduled",
+			"deployed":      true,
+			"added_job_ids": addedJobIDs,
+		}
+		if broker != nil {
+			broker.Publish(Event{Type: "post.deployed", Payload: payload})
+		}
+		writeJSON(w, http.StatusOK, payload)
 	}
 }
 
