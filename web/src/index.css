@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* GitHub Dark Monochrome tokens kompatibel dengan shadcn/ui */
+  :root,
+  .dark {
+    --background: 215 28% 7%;       /* #0d1117 */
+    --foreground: 210 31% 91%;      /* #e6edf3 */
+    --card: 215 21% 11%;            /* #161b22 */
+    --card-foreground: 210 31% 91%; /* #e6edf3 */
+    --muted: 215 19% 15%;           /* #1f242c */
+    --muted-foreground: 212 9% 58%; /* #8b949e */
+    --primary: 210 31% 91%;         /* monochrome crisp white */
+    --primary-foreground: 215 28% 7%;
+    --secondary: 215 19% 15%;
+    --secondary-foreground: 210 31% 91%;
+    --border: 212 12% 21%;          /* #30363d */
+    --input: 212 12% 21%;
+    --ring: 212 9% 58%;
+    --radius: 0.5rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+}

@@ -1,0 +1,14 @@
+services:
+  zlftr:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: zlftr
+    restart: unless-stopped
+    ports:
+      - "${ZLFTR_PORT:-8080}:8080"
+    env_file:
+      - ../.env
+    volumes:
+      - ../data:/app/data
+      - ../tmp:/app/tmp
