@@ -1,0 +1,335 @@
+package api
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+const sqliteTimeLayout = "2006-01-02 15:04:05"
+
+type postJobDTO struct {
+	ID          string `json:"id"`
+	PostID      string `json:"post_id"`
+	AccountID   string `json:"account_id"`
+	AccountName string `json:"account_name"`
+	Platform    string `json:"platform"`
+	Status      string `json:"status"`
+	Attempt     int    `json:"attempt_count"`
+	MaxAttempts int    `json:"max_attempts"`
+	NextRunAt   string `json:"next_run_at"`
+	PostIDExt   string `json:"platform_post_id,omitempty"`
+	Permalink   string `json:"platform_permalink,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	OptionsJSON string `json:"platform_options_json"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+type postMediaDTO struct {
+	ID               string  `json:"id"`
+	OriginalFilename string  `json:"original_filename"`
+	Status           string  `json:"status"`
+	Width            int64   `json:"width"`
+	Height           int64   `json:"height"`
+	DurationSec      float64 `json:"duration_sec"`
+	FileSizeBytes    int64   `json:"file_size_bytes"`
+	R2PublicURL      string  `json:"r2_public_url,omitempty"`
+	ErrorMessage     string  `json:"error_message,omitempty"`
+}
+
+type postDTO struct {
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Caption     string       `json:"caption"`
+	Hashtags    string       `json:"hashtags"`
+	ScheduledAt string       `json:"scheduled_at"`
+	Status      string       `json:"status"`
+	CreatedAt   string       `json:"created_at"`
+	Media       postMediaDTO `json:"media"`
+	Jobs        []postJobDTO `json:"jobs"`
+}
+
+func listPostsHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.QueryContext(r.Context(), `
+			SELECT
+				p.id, p.title, p.caption, p.hashtags, p.scheduled_at, p.status, p.created_at,
+				m.id, m.original_filename, m.status,
+				COALESCE(m.width, 0), COALESCE(m.height, 0), COALESCE(m.duration_sec, 0),
+				COALESCE(m.file_size_bytes, 0), COALESCE(m.r2_public_url, ''), COALESCE(m.error_message, '')
+			FROM posts p
+			JOIN media_assets m ON m.id = p.media_asset_id
+			ORDER BY p.scheduled_at DESC
+			LIMIT 100
+		`)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		posts := make([]postDTO, 0)
+		byID := make(map[string]int)
+		for rows.Next() {
+			var p postDTO
+			if err := rows.Scan(
+				&p.ID, &p.Title, &p.Caption, &p.Hashtags, &p.ScheduledAt, &p.Status, &p.CreatedAt,
+				&p.Media.ID, &p.Media.OriginalFilename, &p.Media.Status,
+				&p.Media.Width, &p.Media.Height, &p.Media.DurationSec,
+				&p.Media.FileSizeBytes, &p.Media.R2PublicURL, &p.Media.ErrorMessage,
+			); err == nil {
+				p.Jobs = make([]postJobDTO, 0)
+				byID[p.ID] = len(posts)
+				posts = append(posts, p)
+			}
+		}
+
+		if len(posts) > 0 {
+			jobRows, err := db.QueryContext(r.Context(), `
+				SELECT
+					j.id, j.post_id, j.account_id, COALESCE(a.display_name, j.platform),
+					j.platform, j.status, j.attempt_count, j.max_attempts,
+					j.next_run_at, COALESCE(j.platform_post_id, ''), COALESCE(j.platform_permalink, ''),
+					COALESCE(j.last_error, ''), j.platform_options_json, j.updated_at
+				FROM publish_jobs j
+				LEFT JOIN accounts a ON a.id = j.account_id
+				ORDER BY j.platform ASC
+			`)
+			if err == nil {
+				defer jobRows.Close()
+				for jobRows.Next() {
+					var j postJobDTO
+					if err := jobRows.Scan(
+						&j.ID, &j.PostID, &j.AccountID, &j.AccountName,
+						&j.Platform, &j.Status, &j.Attempt, &j.MaxAttempts,
+						&j.NextRunAt, &j.PostIDExt, &j.Permalink,
+						&j.LastError, &j.OptionsJSON, &j.UpdatedAt,
+					); err == nil {
+						if idx, ok := byID[j.PostID]; ok {
+							posts[idx].Jobs = append(posts[idx].Jobs, j)
+						}
+					}
+				}
+			}
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{"posts": posts})
+	}
+}
+
+func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			MediaAssetID string `json:"media_asset_id"`
+			Title        string `json:"title"`
+			Caption      string `json:"caption"`
+			Hashtags     string `json:"hashtags"`
+			ScheduledAt  string `json:"scheduled_at"`
+			Targets      []struct {
+				AccountID string         `json:"account_id"`
+				Options   map[string]any `json:"options"`
+			} `json:"targets"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload JSON tidak valid"})
+			return
+		}
+		if strings.TrimSpace(body.Title) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title wajib diisi"})
+			return
+		}
+		if strings.TrimSpace(body.MediaAssetID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "upload video terlebih dahulu sebelum menjadwalkan post"})
+			return
+		}
+		if len(body.Targets) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pilih minimal 1 akun platform tujuan (hubungkan akun di tab Accounts)"})
+			return
+		}
+
+		var mediaExists int
+		if err := db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM media_assets WHERE id = ?`, body.MediaAssetID).Scan(&mediaExists); err != nil || mediaExists == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "media_asset_id tidak ditemukan"})
+			return
+		}
+
+		schedTime := parseScheduleTime(body.ScheduledAt)
+		schedStr := schedTime.UTC().Format(sqliteTimeLayout)
+		postID := uuid.NewString()
+
+		tx, err := db.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		_, err = tx.ExecContext(r.Context(), `
+			INSERT INTO posts (id, media_asset_id, title, caption, hashtags, scheduled_at, status)
+			VALUES (?, ?, ?, ?, ?, ?, 'scheduled')
+		`, postID, body.MediaAssetID, strings.TrimSpace(body.Title), body.Caption, body.Hashtags, schedStr)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		jobIDs := make([]string, 0, len(body.Targets))
+		for _, t := range body.Targets {
+			var plat string
+			err := tx.QueryRowContext(r.Context(), `SELECT platform FROM accounts WHERE id = ?`, t.AccountID).Scan(&plat)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "akun tujuan tidak ditemukan: " + t.AccountID})
+				return
+			}
+			optsBytes := []byte("{}")
+			if len(t.Options) > 0 {
+				if raw, err := json.Marshal(t.Options); err == nil {
+					optsBytes = raw
+				}
+			}
+			jobID := uuid.NewString()
+			_, err = tx.ExecContext(r.Context(), `
+				INSERT INTO publish_jobs (id, post_id, account_id, platform, platform_options_json, status, next_run_at)
+				VALUES (?, ?, ?, ?, ?, 'pending', ?)
+			`, jobID, postID, t.AccountID, plat, string(optsBytes), schedStr)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "gagal membuat job untuk akun " + t.AccountID + ": " + err.Error()})
+				return
+			}
+			jobIDs = append(jobIDs, jobID)
+		}
+
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		broker.Publish(Event{
+			Type:    "post.created",
+			Payload: map[string]any{"id": postID, "title": body.Title, "jobs": jobIDs},
+		})
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"id":           postID,
+			"status":       "scheduled",
+			"scheduled_at": schedStr,
+			"job_ids":      jobIDs,
+		})
+	}
+}
+
+func deletePostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		res, err := db.ExecContext(r.Context(), `DELETE FROM posts WHERE id = ?`, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "post tidak ditemukan"})
+			return
+		}
+		broker.Publish(Event{Type: "post.deleted", Payload: map[string]string{"id": id}})
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "deleted": "true"})
+	}
+}
+
+func retryJobHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		var postID, containerID string
+		err := db.QueryRowContext(r.Context(), `
+			SELECT post_id, COALESCE(platform_container_id, '')
+			FROM publish_jobs WHERE id = ?
+		`, id).Scan(&postID, &containerID)
+		if err == sql.ErrNoRows {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "job tidak ditemukan"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		nextStatus := "pending"
+		if containerID != "" {
+			nextStatus = "polling"
+		}
+		_, err = db.ExecContext(r.Context(), `
+			UPDATE publish_jobs
+			SET status = ?,
+			    attempt_count = 0,
+			    next_run_at = CURRENT_TIMESTAMP,
+			    locked_at = NULL,
+			    last_error = NULL,
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE id = ?
+		`, nextStatus, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		_, _ = db.ExecContext(r.Context(), `UPDATE posts SET status = 'scheduled', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID)
+		_, _ = db.ExecContext(r.Context(), `INSERT INTO job_logs (publish_job_id, level, message) VALUES (?, 'info', 'Manual retry dipicu dari dashboard')`, id)
+
+		broker.Publish(Event{Type: "job.retried", Payload: map[string]string{"id": id, "post_id": postID, "status": nextStatus}})
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "status": nextStatus})
+	}
+}
+
+func listJobLogsHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		rows, err := db.QueryContext(r.Context(), `
+			SELECT id, level, message, created_at
+			FROM job_logs
+			WHERE publish_job_id = ?
+			ORDER BY id DESC
+			LIMIT 100
+		`, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer rows.Close()
+
+		logs := make([]map[string]any, 0)
+		for rows.Next() {
+			var lid int64
+			var level, msg, created string
+			if err := rows.Scan(&lid, &level, &msg, &created); err == nil {
+				logs = append(logs, map[string]any{
+					"id":         lid,
+					"level":      level,
+					"message":    msg,
+					"created_at": created,
+				})
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+	}
+}
+
+func parseScheduleTime(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Now().UTC()
+	}
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		sqliteTimeLayout,
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Now().UTC()
+}

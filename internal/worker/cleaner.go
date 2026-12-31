@@ -1,0 +1,78 @@
+package worker
+
+import (
+	"context"
+	"log"
+	"os"
+
+	"github.com/username/zlftr/internal/api"
+)
+
+// tickCleanup menghapus file sementara lokal & object Cloudflare R2 untuk media_assets
+// yang seluruh publish_jobs-nya sudah mencapai status terminal ('published' atau 'failed').
+func (s *Scheduler) tickCleanup(ctx context.Context) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, COALESCE(m.local_raw_path, ''), COALESCE(m.local_ready_path, ''), COALESCE(m.r2_object_key, '')
+		FROM media_assets m
+		WHERE m.status IN ('ready', 'failed')
+		  AND EXISTS (
+		      SELECT 1 FROM posts p
+		      JOIN publish_jobs j ON j.post_id = p.id
+		      WHERE p.media_asset_id = m.id
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM posts p
+		      JOIN publish_jobs j ON j.post_id = p.id
+		      WHERE p.media_asset_id = m.id
+		        AND j.status NOT IN ('published', 'failed')
+		  )
+		LIMIT 10
+	`)
+	if err != nil {
+		log.Printf("cleaner query error: %v", err)
+		return
+	}
+
+	type cleanTarget struct {
+		id        string
+		rawPath   string
+		readyPath string
+		r2Key     string
+	}
+	var targets []cleanTarget
+	for rows.Next() {
+		var t cleanTarget
+		if err := rows.Scan(&t.id, &t.rawPath, &t.readyPath, &t.r2Key); err == nil {
+			targets = append(targets, t)
+		}
+	}
+	_ = rows.Close()
+
+	for _, t := range targets {
+		if t.r2Key != "" && s.r2 != nil && s.r2.IsConfigured() {
+			if err := s.r2.DeleteStaging(ctx, t.r2Key); err != nil {
+				log.Printf("cleaner gagal hapus R2 key %s: %v", t.r2Key, err)
+				continue
+			}
+		}
+		if t.rawPath != "" {
+			_ = os.Remove(t.rawPath)
+		}
+		if t.readyPath != "" && t.readyPath != t.rawPath {
+			_ = os.Remove(t.readyPath)
+		}
+
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE media_assets
+			SET status = 'cleaned', cleaned_at = CURRENT_TIMESTAMP
+			WHERE id = ?
+		`, t.id)
+		if err == nil {
+			log.Printf("media %s berhasil dibersihkan dari disk lokal & R2", t.id)
+			s.broker.Publish(api.Event{
+				Type:    "media.cleaned",
+				Payload: map[string]any{"id": t.id, "status": "cleaned"},
+			})
+		}
+	}
+}

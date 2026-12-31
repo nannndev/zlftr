@@ -1,0 +1,136 @@
+package worker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/username/zlftr/internal/api"
+	"github.com/username/zlftr/internal/config"
+	"github.com/username/zlftr/internal/crypto"
+	"github.com/username/zlftr/internal/db"
+	"github.com/username/zlftr/internal/media"
+	"github.com/username/zlftr/internal/notify"
+	"github.com/username/zlftr/internal/platform"
+	"github.com/username/zlftr/internal/storage"
+)
+
+type mockProvider struct {
+	name       string
+	pollCalls  int
+	startCalls int
+}
+
+func (m *mockProvider) Name() string       { return m.name }
+func (m *mockProvider) IsConfigured() bool { return true }
+func (m *mockProvider) AuthURL(string) (string, error) {
+	return "https://example.com/auth", nil
+}
+func (m *mockProvider) ExchangeCode(context.Context, string) (platform.TokenBundle, error) {
+	return platform.TokenBundle{}, nil
+}
+func (m *mockProvider) RefreshToken(context.Context, string, string) (platform.TokenBundle, error) {
+	return platform.TokenBundle{}, nil
+}
+func (m *mockProvider) StartPublish(context.Context, platform.PublishRequest) (platform.PublishResult, error) {
+	m.startCalls++
+	return platform.PublishResult{
+		ContainerID:   "cont_123",
+		PendingPoll:   true,
+		StatusMessage: "processing container",
+	}, nil
+}
+func (m *mockProvider) PollStatus(context.Context, platform.PublishRequest, string) (platform.PublishResult, error) {
+	m.pollCalls++
+	return platform.PublishResult{
+		ContainerID:   "cont_123",
+		PostID:        "post_999",
+		Permalink:     "https://instagram.com/reel/abc",
+		PendingPoll:   false,
+		StatusMessage: "published",
+	}, nil
+}
+
+func TestPublisherTwoStepAndAutoCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{
+		DBPath: filepath.Join(tmp, "worker.db"),
+		TmpDir: tmp,
+	}
+	store, err := db.OpenSQLite(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cipher := crypto.NewDevCipher()
+	encTok, _ := cipher.Encrypt("tok-secret")
+
+	localFile := filepath.Join(tmp, "video_ready.mp4")
+	if err := os.WriteFile(localFile, []byte("video-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = store.Exec(`
+		INSERT INTO accounts (id, platform, external_account_id, display_name, access_token_enc, status)
+		VALUES ('acc1', 'instagram', 'ig_1', '@demo', ?, 'active')
+	`, encTok)
+	_, _ = store.Exec(`
+		INSERT INTO media_assets (id, original_filename, local_raw_path, local_ready_path, r2_public_url, status)
+		VALUES ('m1', 'demo.mp4', ?, ?, 'https://pub.r2.dev/staging/m1.mp4', 'ready')
+	`, localFile, localFile)
+	_, _ = store.Exec(`
+		INSERT INTO posts (id, media_asset_id, title, caption, hashtags, scheduled_at, status)
+		VALUES ('p1', 'm1', 'Demo Reel', 'Caption', '#reels', datetime('now', '-1 minute'), 'scheduled')
+	`)
+	_, _ = store.Exec(`
+		INSERT INTO publish_jobs (id, post_id, account_id, platform, status, next_run_at)
+		VALUES ('j1', 'p1', 'acc1', 'instagram', 'pending', datetime('now', '-1 minute'))
+	`)
+
+	mockIG := &mockProvider{name: "instagram"}
+	sched := NewScheduler(
+		cfg,
+		store,
+		media.NewProcessor(),
+		storage.NewR2Client(cfg),
+		cipher,
+		api.NewSSEBroker(),
+		platform.NewRegistry(mockIG),
+		notify.NewNotifier(cfg),
+	)
+
+	ctx := context.Background()
+
+	// Step 1: StartPublish -> polling
+	sched.tickJobs(ctx)
+	var status, containerID string
+	_ = store.QueryRow(`SELECT status, COALESCE(platform_container_id, '') FROM publish_jobs WHERE id = 'j1'`).Scan(&status, &containerID)
+	if status != "polling" || containerID != "cont_123" {
+		t.Fatalf("step 1 gagal: status=%q container=%q", status, containerID)
+	}
+
+	// Paksa next_run_at agar siap di-poll segera
+	_, _ = store.Exec(`UPDATE publish_jobs SET next_run_at = datetime('now', '-1 second') WHERE id = 'j1'`)
+
+	// Step 2: PollStatus -> published
+	sched.tickJobs(ctx)
+	var permalink, postStatus string
+	_ = store.QueryRow(`SELECT status, COALESCE(platform_permalink, '') FROM publish_jobs WHERE id = 'j1'`).Scan(&status, &permalink)
+	_ = store.QueryRow(`SELECT status FROM posts WHERE id = 'p1'`).Scan(&postStatus)
+	if status != "published" || permalink == "" || postStatus != "published" {
+		t.Fatalf("step 2 gagal: job=%q post=%q permalink=%q", status, postStatus, permalink)
+	}
+
+	// Step 3: Auto-cleanup menghapus file lokal & menandai media cleaned
+	sched.tickCleanup(ctx)
+	var mediaStatus string
+	_ = store.QueryRow(`SELECT status FROM media_assets WHERE id = 'm1'`).Scan(&mediaStatus)
+	if mediaStatus != "cleaned" {
+		t.Fatalf("cleaner gagal: media status=%q, harap cleaned", mediaStatus)
+	}
+	if _, err := os.Stat(localFile); !os.IsNotExist(err) {
+		t.Fatalf("file lokal seharusnya sudah terhapus oleh cleaner")
+	}
+}

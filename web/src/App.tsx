@@ -1,124 +1,128 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, Layers, Link2, Upload, X } from "lucide-react";
+import { StatusPill } from "@/components/ui/primitives";
+import { ComposerTab } from "@/components/ComposerTab";
+import { QueueTab } from "@/components/QueueTab";
+import { AccountsTab } from "@/components/AccountsTab";
 import {
-  Calendar,
-  CheckCircle2,
-  Clock,
-  Film,
-  Layers,
-  Link2,
-  RefreshCw,
-  Send,
-  Upload,
-} from "lucide-react";
-import {
-  ActionButton,
-  FieldInput,
-  FieldTextarea,
-  Panel,
-  StatusPill,
-} from "@/components/ui/primitives";
+  Account,
+  HealthInfo,
+  MediaAsset,
+  Post,
+  fetchAccounts,
+  fetchHealth,
+  fetchPosts,
+} from "@/lib/api";
 
 type TabKey = "composer" | "queue" | "accounts";
-
-interface QueueItem {
-  id: string;
-  title: string;
-  scheduledAt: string;
-  platforms: { name: "instagram" | "tiktok" | "youtube"; state: string }[];
-}
-
-const SAMPLE_QUEUE: QueueItem[] = [
-  {
-    id: "job_01",
-    title: "Ep 01 — Kenapa Single Binary Go Irit RAM",
-    scheduledAt: "Hari ini, 19:00 WIB",
-    platforms: [
-      { name: "instagram", state: "polling" },
-      { name: "tiktok", state: "self_only" },
-      { name: "youtube", state: "published" },
-    ],
-  },
-  {
-    id: "job_02",
-    title: "Ep 02 — Trik SQLite WAL Tanpa Redis",
-    scheduledAt: "Besok, 12:00 WIB",
-    platforms: [
-      { name: "instagram", state: "scheduled" },
-      { name: "tiktok", state: "scheduled" },
-      { name: "youtube", state: "scheduled" },
-    ],
-  },
-];
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>("composer");
   const [sseOnline, setSseOnline] = useState(false);
-  const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
-  const [videoName, setVideoName] = useState<string>("");
-  const [title, setTitle] = useState("");
-  const [caption, setCaption] = useState("");
-  const [hashtags, setHashtags] = useState("#reels #shorts #coding");
-  const [scheduledAt, setScheduledAt] = useState("");
-  const [targets, setTargets] = useState({
-    instagram: true,
-    tiktok: true,
-    youtube: true,
-  });
-  const [queue, setQueue] = useState<QueueItem[]>(SAMPLE_QUEUE);
-  const [submitting, setSubmitting] = useState(false);
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [configured, setConfigured] = useState<Record<string, boolean>>({});
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [activeMedia, setActiveMedia] = useState<MediaAsset | null>(null);
+  const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
+  const loadAll = useCallback(async () => {
+    try {
+      const [h, accRes, postRes] = await Promise.all([
+        fetchHealth(),
+        fetchAccounts(),
+        fetchPosts(),
+      ]);
+      setHealth(h);
+      setAccounts(accRes.accounts);
+      setConfigured(accRes.configured);
+      setPosts(postRes.posts);
+    } catch {
+      // Backend mungkin belum berjalan saat dev UI terpisah
+    }
+  }, []);
+
+  const refreshPosts = useCallback(async () => {
+    try {
+      const res = await fetchPosts();
+      setPosts(res.posts);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshAccounts = useCallback(async () => {
+    try {
+      const res = await fetchAccounts();
+      setAccounts(res.accounts);
+      setConfigured(res.configured);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Baca query params dari redirect OAuth callback
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const qTab = params.get("tab");
+    if (qTab === "composer" || qTab === "queue" || qTab === "accounts") {
+      setTab(qTab);
+    }
+    const connected = params.get("connected");
+    const name = params.get("name");
+    const oauthErr = params.get("oauth_error");
+    if (connected) {
+      setBanner({
+        kind: "ok",
+        text: `Akun ${connected.toUpperCase()} (${name || "terhubung"}) berhasil disambungkan.`,
+      });
+      window.history.replaceState({}, "", "/");
+    } else if (oauthErr) {
+      setBanner({ kind: "err", text: `OAuth gagal: ${oauthErr}` });
+      window.history.replaceState({}, "", "/");
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  // Live SSE Event Stream
   useEffect(() => {
     const es = new EventSource("/api/events");
     es.addEventListener("connected", () => setSseOnline(true));
+    es.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data) as {
+          type: string;
+          payload: Record<string, unknown>;
+        };
+        if (msg.type.startsWith("media.")) {
+          setActiveMedia((prev) => {
+            if (!prev || prev.id !== msg.payload.id) return prev;
+            return {
+              ...prev,
+              status: (msg.payload.status as MediaAsset["status"]) || prev.status,
+              width: (msg.payload.width as number) ?? prev.width,
+              height: (msg.payload.height as number) ?? prev.height,
+              duration_sec: (msg.payload.duration_sec as number) ?? prev.duration_sec,
+              r2_public_url: (msg.payload.r2_public_url as string) ?? prev.r2_public_url,
+              error_message: (msg.payload.error as string) ?? prev.error_message,
+            };
+          });
+          refreshPosts();
+        } else if (msg.type.startsWith("post.") || msg.type.startsWith("job.")) {
+          refreshPosts();
+        } else if (msg.type.startsWith("account.")) {
+          refreshAccounts();
+        }
+      } catch {
+        // ignore malformed event
+      }
+    };
     es.onerror = () => setSseOnline(false);
     return () => es.close();
-  }, []);
-
-  function handleVideoPick(file: File | undefined) {
-    if (!file) return;
-    if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
-    setVideoPreviewUrl(URL.createObjectURL(file));
-    setVideoName(file.name);
-  }
-
-  async function handleSchedule() {
-    if (!title.trim()) return;
-    setSubmitting(true);
-    try {
-      await fetch("/api/posts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title,
-          caption,
-          hashtags,
-          scheduled_at: scheduledAt || new Date().toISOString(),
-        }),
-      });
-    } catch {
-      // Fallback UI lokal saat backend Go belum dinyalakan
-    }
-
-    const activePlatforms = (
-      Object.entries(targets) as [keyof typeof targets, boolean][]
-    )
-      .filter(([, on]) => on)
-      .map(([name]) => ({ name, state: "pending" }));
-
-    setQueue((prev) => [
-      {
-        id: `job_${Date.now()}`,
-        title,
-        scheduledAt: scheduledAt || "Segera diproses",
-        platforms: activePlatforms,
-      },
-      ...prev,
-    ]);
-    setTitle("");
-    setCaption("");
-    setSubmitting(false);
-    setTab("queue");
-  }
+  }, [refreshAccounts, refreshPosts]);
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -132,19 +136,49 @@ export default function App() {
             <span className="text-xs text-muted-foreground">/ zen lifter</span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 font-mono text-[11px] text-muted-foreground">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   sseOnline ? "bg-foreground" : "bg-muted-foreground/40"
                 }`}
               />
-              {sseOnline ? "SSE LIVE" : "OFFLINE PREVIEW"}
+              {sseOnline ? "SSE LIVE" : "OFFLINE"}
             </span>
-            <StatusPill label="FFMPEG 1-SLOT" muted />
+            <StatusPill
+              label={health?.ffmpeg_available ? "FFMPEG 1-SLOT" : "NO FFMPEG"}
+              muted={!health?.ffmpeg_available}
+            />
+            <StatusPill
+              label={health?.r2_configured ? "R2 READY" : "LOCAL ONLY"}
+              muted={!health?.r2_configured}
+            />
           </div>
         </div>
       </header>
+
+      {/* OAuth / System Banner */}
+      {banner && (
+        <div className="mx-auto max-w-6xl px-4 pt-4">
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3.5 py-2.5 text-xs">
+            <div className="flex items-center gap-2">
+              {banner.kind === "ok" ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-foreground" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0 text-foreground" />
+              )}
+              <span>{banner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Layout */}
       <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-4 py-6 md:grid-cols-[200px_1fr]">
@@ -153,21 +187,33 @@ export default function App() {
           {(
             [
               { key: "composer", label: "Composer", icon: Upload },
-              { key: "queue", label: "Queue & Log", icon: Layers },
+              { key: "queue", label: "Queue & Calendar", icon: Layers },
               { key: "accounts", label: "Accounts", icon: Link2 },
             ] as const
           ).map(({ key, label, icon: Icon }) => (
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors ${
+              className={`flex items-center justify-between rounded-md px-3 py-2 text-left text-sm transition-colors ${
                 tab === key
                   ? "bg-muted font-medium text-foreground"
                   : "text-muted-foreground hover:bg-card hover:text-foreground"
               }`}
             >
-              <Icon className="h-4 w-4" />
-              {label}
+              <span className="flex items-center gap-2.5">
+                <Icon className="h-4 w-4" />
+                {label}
+              </span>
+              {key === "queue" && posts.length > 0 && (
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {posts.length}
+                </span>
+              )}
+              {key === "accounts" && accounts.length > 0 && (
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {accounts.length}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -175,228 +221,28 @@ export default function App() {
         {/* Content */}
         <main>
           {tab === "composer" && (
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
-              <Panel className="space-y-5 p-5">
-                <div className="flex items-center justify-between border-b border-border pb-3">
-                  <div>
-                    <h1 className="text-base font-semibold">
-                      Upload & Fan-out Video
-                    </h1>
-                    <p className="text-xs text-muted-foreground">
-                      Normalisasi otomatis 9:16 H.264/AAC → Staging R2 → Auto-delete pasca tayang.
-                    </p>
-                  </div>
-                  <StatusPill label="9:16 SHORT-FORM" muted />
-                </div>
-
-                {/* Dropzone */}
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-border bg-background px-4 py-6 text-center transition-colors hover:border-muted-foreground">
-                  <Film className="mb-2 h-5 w-5 text-muted-foreground" />
-                  <span className="text-sm font-medium">
-                    {videoName || "Pilih file video (.mp4 / .mov)"}
-                  </span>
-                  <span className="mt-1 font-mono text-[11px] text-muted-foreground">
-                    Maks rekomendasi 1080x1920 • FFmpeg re-encode otomatis jika belum sesuai
-                  </span>
-                  <input
-                    type="file"
-                    accept="video/mp4,video/quicktime"
-                    className="hidden"
-                    onChange={(e) => handleVideoPick(e.target.files?.[0])}
-                  />
-                </label>
-
-                <div className="space-y-3">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                      Judul / Title (YouTube Shorts & Referensi Internal)
-                    </label>
-                    <FieldInput
-                      placeholder="Misal: Cara hemat RAM VPS pakai Go + SQLite"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                      Caption
-                    </label>
-                    <FieldTextarea
-                      placeholder="Tulis caption untuk Instagram Reels, TikTok, dan deskripsi YouTube..."
-                      value={caption}
-                      onChange={(e) => setCaption(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                        Hashtags
-                      </label>
-                      <FieldInput
-                        value={hashtags}
-                        onChange={(e) => setHashtags(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                        Jadwal Tayang (Opsional)
-                      </label>
-                      <FieldInput
-                        type="datetime-local"
-                        value={scheduledAt}
-                        onChange={(e) => setScheduledAt(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Target Platform Toggles */}
-                <div className="space-y-2 border-t border-border pt-4">
-                  <span className="block text-xs font-medium text-muted-foreground">
-                    Target Publikasi
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {(["instagram", "tiktok", "youtube"] as const).map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() =>
-                          setTargets((prev) => ({ ...prev, [p]: !prev[p] }))
-                        }
-                        className={`rounded-md border px-3 py-1.5 font-mono text-xs uppercase transition-colors ${
-                          targets[p]
-                            ? "border-foreground bg-muted text-foreground"
-                            : "border-border bg-background text-muted-foreground"
-                        }`}
-                      >
-                        {targets[p] ? "[x] " : "[ ] "}
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex justify-end pt-2">
-                  <ActionButton
-                    onClick={handleSchedule}
-                    disabled={submitting || !title.trim()}
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    {submitting ? "Menjadwalkan..." : "Masukkan ke Antrean"}
-                  </ActionButton>
-                </div>
-              </Panel>
-
-              {/* 9:16 Live Preview */}
-              <Panel className="flex flex-col items-center p-4">
-                <div className="mb-3 flex w-full items-center justify-between">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    PREVIEW 9:16
-                  </span>
-                  <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
-                </div>
-                <div className="relative aspect-[9/16] w-full overflow-hidden rounded-md border border-border bg-background">
-                  {videoPreviewUrl ? (
-                    <video
-                      src={videoPreviewUrl}
-                      controls
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full flex-col items-center justify-center p-4 text-center">
-                      <Film className="mb-2 h-6 w-6 text-muted-foreground/50" />
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        Belum ada video dipilih
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </Panel>
-            </div>
+            <ComposerTab
+              accounts={accounts}
+              activeMedia={activeMedia}
+              onMediaChange={setActiveMedia}
+              onPostCreated={() => {
+                refreshPosts();
+                setTab("queue");
+              }}
+              onGoAccounts={() => setTab("accounts")}
+            />
           )}
 
           {tab === "queue" && (
-            <Panel className="divide-y divide-border">
-              <div className="flex items-center justify-between p-4">
-                <div>
-                  <h2 className="text-sm font-semibold">Publish Queue</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Status fan-out per platform — retry terisolasi tanpa mengulang kanal yang sudah tayang.
-                  </p>
-                </div>
-                <StatusPill label={`${queue.length} POSTS`} muted />
-              </div>
-
-              {queue.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="space-y-1">
-                    <div className="text-sm font-medium">{item.title}</div>
-                    <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-                      <Clock className="h-3 w-3" />
-                      {item.scheduledAt}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {item.platforms.map((pl) => (
-                      <StatusPill
-                        key={pl.name}
-                        label={`${pl.name}: ${pl.state}`}
-                        muted={pl.state !== "published"}
-                      />
-                    ))}
-                    <ActionButton tone="outline" compact>
-                      <RefreshCw className="h-3 w-3" />
-                      Retry
-                    </ActionButton>
-                  </div>
-                </div>
-              ))}
-            </Panel>
+            <QueueTab posts={posts} onRefresh={refreshPosts} />
           )}
 
           {tab === "accounts" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              {[
-                {
-                  name: "Instagram Reels",
-                  api: "Instagram Graph API",
-                  note: "Wajib akun Business / Creator. Token di-refresh otomatis.",
-                },
-                {
-                  name: "TikTok",
-                  api: "Content Posting API",
-                  note: "Default SELF_ONLY sebelum app lolos audit publik TikTok.",
-                },
-                {
-                  name: "YouTube Shorts",
-                  api: "YouTube Data API v3",
-                  note: "Set OAuth Consent Screen ke Production agar token awet.",
-                },
-              ].map((acc) => (
-                <Panel key={acc.name} className="flex flex-col justify-between p-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-semibold">{acc.name}</h3>
-                      <CheckCircle2 className="h-4 w-4 text-muted-foreground" />
-                    </div>
-                    <div className="font-mono text-[11px] text-muted-foreground">
-                      {acc.api}
-                    </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {acc.note}
-                    </p>
-                  </div>
-                  <ActionButton tone="outline" compact className="mt-4 w-full">
-                    Hubungkan OAuth
-                  </ActionButton>
-                </Panel>
-              ))}
-            </div>
+            <AccountsTab
+              accounts={accounts}
+              configured={configured}
+              onRefresh={refreshAccounts}
+            />
           )}
         </main>
       </div>

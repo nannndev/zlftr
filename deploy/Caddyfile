@@ -1,0 +1,11 @@
+# Reverse proxy HTTPS otomatis untuk zlftr menggunakan Caddy.
+# Ganti zlftr.example.com dengan domain VPS Anda.
+zlftr.example.com {
+    encode zstd gzip
+    request_body {
+        max_size 512MB
+    }
+    reverse_proxy zlftr:8080 {
+        flush_interval -1
+    }
+}

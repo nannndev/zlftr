@@ -14,6 +14,11 @@ import (
 	"github.com/username/zlftr/internal/crypto"
 	"github.com/username/zlftr/internal/db"
 	"github.com/username/zlftr/internal/media"
+	"github.com/username/zlftr/internal/notify"
+	"github.com/username/zlftr/internal/platform"
+	"github.com/username/zlftr/internal/platform/instagram"
+	"github.com/username/zlftr/internal/platform/tiktok"
+	"github.com/username/zlftr/internal/platform/youtube"
 	"github.com/username/zlftr/internal/storage"
 	"github.com/username/zlftr/internal/worker"
 	"github.com/username/zlftr/web"
@@ -34,24 +39,36 @@ func main() {
 
 	cipher, err := crypto.NewCipher(cfg.MasterKey)
 	if err != nil {
-		log.Printf("peringatan ZLFTR_MASTER_KEY belum valid (%v) — mode dev sementara aktif", err)
+		log.Printf("peringatan ZLFTR_MASTER_KEY belum valid (%v) — menggunakan dev cipher sementara", err)
+		cipher = crypto.NewDevCipher()
 	}
 
 	broker := api.NewSSEBroker()
 	ffmpeg := media.NewProcessor()
 	r2 := storage.NewR2Client(cfg)
+	notifier := notify.NewNotifier(cfg)
+	providers := platform.NewRegistry(
+		instagram.New(cfg),
+		tiktok.New(cfg),
+		youtube.New(cfg),
+	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	sched := worker.NewScheduler(store, ffmpeg, r2, cipher, broker)
+	sched := worker.NewScheduler(cfg, store, ffmpeg, r2, cipher, broker, providers, notifier)
 	go sched.Start(ctx)
 
 	router := api.NewRouter(api.Deps{
-		Config:  cfg,
-		DB:      store,
-		Broker:  broker,
-		Static:  web.DistFS(),
+		Config:        cfg,
+		DB:            store,
+		Broker:        broker,
+		Cipher:        cipher,
+		Providers:     providers,
+		R2:            r2,
+		FFmpeg:        ffmpeg,
+		OnMediaUpload: sched.TriggerTranscode,
+		Static:        web.DistFS(),
 	})
 
 	srv := &http.Server{

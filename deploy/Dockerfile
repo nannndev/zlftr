@@ -1,16 +1,16 @@
 # Stage 1: Build Frontend SPA
 FROM node:22-alpine AS web-builder
 WORKDIR /src/web
-COPY web/package.json ./
+COPY web/package.json web/package-lock.json* ./
 RUN npm install
 COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build Go Single Binary (dengan embedded UI)
-FROM golang:1.23-alpine AS go-builder
+FROM golang:1.25-alpine AS go-builder
 WORKDIR /src
-COPY go.mod ./
-RUN go mod download || true
+COPY go.mod go.sum* ./
+RUN go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /zlftr ./cmd/zlftr

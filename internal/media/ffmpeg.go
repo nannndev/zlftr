@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"strconv"
+	"strings"
 )
 
 type VideoMeta struct {
@@ -20,6 +22,34 @@ type Processor struct{}
 
 func NewProcessor() *Processor {
 	return &Processor{}
+}
+
+func (p *Processor) IsAvailable() bool {
+	_, err1 := exec.LookPath("ffmpeg")
+	_, err2 := exec.LookPath("ffprobe")
+	return err1 == nil && err2 == nil
+}
+
+// NeedsNormalization mengecek apakah video sudah 9:16 (toleransi 2%) dengan codec H.264 + AAC.
+func (p *Processor) NeedsNormalization(m VideoMeta) bool {
+	if m.Width <= 0 || m.Height <= 0 {
+		return true
+	}
+	if m.Width > 1080 || m.Height > 1920 {
+		return true
+	}
+	ratio := float64(m.Width) / float64(m.Height)
+	target := 9.0 / 16.0
+	if math.Abs(ratio-target) > 0.02 {
+		return true
+	}
+	if strings.ToLower(m.VideoCodec) != "h264" {
+		return true
+	}
+	if m.AudioCodec != "" && strings.ToLower(m.AudioCodec) != "aac" {
+		return true
+	}
+	return false
 }
 
 func (p *Processor) Probe(ctx context.Context, inputPath string) (VideoMeta, error) {
