@@ -13,7 +13,7 @@ import (
 
 // FetchChannel mengambil angka channel dan 50 video terbarunya, termasuk yang tidak diunggah lewat zlftr.
 // shortcut: hanya 50 video terbaru (satu halaman API), tambah pageToken kalau perlu riwayat lengkap.
-func (p *Provider) FetchChannel(ctx context.Context, accessToken string) (platform.Channel, error) {
+func (p *Provider) FetchChannel(ctx context.Context, accessToken, _ string) (platform.Channel, error) {
 	get := func(path string, q url.Values, out any) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeAnalyticsBaseURL+path+"?"+q.Encode(), nil)
 		if err != nil {
@@ -46,7 +46,7 @@ func (p *Provider) FetchChannel(ctx context.Context, accessToken string) (platfo
 		return platform.Channel{}, fmt.Errorf("channel YouTube tidak ditemukan")
 	}
 	st := chResp.Items[0].Statistics
-	ch := platform.Channel{Views: st.Views, VideoCount: st.Videos, Videos: []platform.ChannelVideo{}}
+	ch := platform.Channel{Views: &st.Views, VideoCount: st.Videos, Videos: []platform.ChannelVideo{}}
 	if !st.HiddenSubscribers {
 		ch.Subscribers = &st.Subscribers
 	}
@@ -103,10 +103,11 @@ func (p *Provider) FetchChannel(ctx context.Context, accessToken string) (platfo
 		return n
 	}
 	for _, v := range vids.Items {
+		views := count(v.Statistics.Views)
 		ch.Videos = append(ch.Videos, platform.ChannelVideo{
 			ID: v.ID, Title: v.Snippet.Title, URL: "https://www.youtube.com/watch?v=" + v.ID,
 			Thumbnail: v.Snippet.Thumbnails.Medium.URL, PublishedAt: v.Snippet.PublishedAt, Privacy: v.Status.Privacy,
-			Views: count(v.Statistics.Views), Likes: count(v.Statistics.Likes), Comments: count(v.Statistics.Comments),
+			Views: &views, Likes: count(v.Statistics.Likes), Comments: count(v.Statistics.Comments),
 		})
 	}
 	return ch, nil

@@ -131,6 +131,7 @@ func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			Caption      string `json:"caption"`
 			Hashtags     string `json:"hashtags"`
 			ScheduledAt  string `json:"scheduled_at"`
+			IsDraft      bool   `json:"is_draft"`
 			Targets      []struct {
 				AccountID string         `json:"account_id"`
 				Options   map[string]any `json:"options"`
@@ -148,7 +149,7 @@ func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "upload video terlebih dahulu sebelum menjadwalkan post"})
 			return
 		}
-		if len(body.Targets) == 0 {
+		if !body.IsDraft && len(body.Targets) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pilih minimal 1 akun platform tujuan (hubungkan akun di tab Accounts)"})
 			return
 		}
@@ -162,6 +163,10 @@ func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 		schedTime := parseScheduleTime(body.ScheduledAt)
 		schedStr := schedTime.UTC().Format(sqliteTimeLayout)
 		postID := uuid.NewString()
+		postStatus := "scheduled"
+		if body.IsDraft {
+			postStatus = "draft"
+		}
 
 		tx, err := db.BeginTx(r.Context(), nil)
 		if err != nil {
@@ -172,8 +177,8 @@ func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 
 		_, err = tx.ExecContext(r.Context(), `
 			INSERT INTO posts (id, media_asset_id, title, caption, hashtags, scheduled_at, status)
-			VALUES (?, ?, ?, ?, ?, ?, 'scheduled')
-		`, postID, body.MediaAssetID, strings.TrimSpace(body.Title), body.Caption, body.Hashtags, schedStr)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, postID, body.MediaAssetID, strings.TrimSpace(body.Title), body.Caption, body.Hashtags, schedStr, postStatus)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -212,11 +217,11 @@ func createPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 
 		broker.Publish(Event{
 			Type:    "post.created",
-			Payload: map[string]any{"id": postID, "title": body.Title, "jobs": jobIDs},
+			Payload: map[string]any{"id": postID, "title": body.Title, "status": postStatus, "jobs": jobIDs},
 		})
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"id":           postID,
-			"status":       "scheduled",
+			"status":       postStatus,
 			"scheduled_at": schedStr,
 			"job_ids":      jobIDs,
 		})
@@ -249,6 +254,7 @@ func updatePostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			Caption     *string `json:"caption"`
 			Hashtags    *string `json:"hashtags"`
 			ScheduledAt *string `json:"scheduled_at"`
+			Status      *string `json:"status"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payload JSON tidak valid"})
@@ -274,6 +280,25 @@ func updatePostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			scheduledAt = parseScheduleTime(*body.ScheduledAt).UTC().Format(sqliteTimeLayout)
 			scheduleChanged = true
 		}
+		if body.Status != nil {
+			reqStatus := strings.ToLower(strings.TrimSpace(*body.Status))
+			if reqStatus != "draft" && reqStatus != "scheduled" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "status hanya boleh diubah ke 'draft' atau 'scheduled'"})
+				return
+			}
+			if reqStatus == "scheduled" {
+				var jobCount int
+				if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM publish_jobs WHERE post_id = ?`, id).Scan(&jobCount); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+				if jobCount == 0 {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pilih minimal 1 akun tujuan sebelum menjadwalkan draf"})
+					return
+				}
+			}
+			status = reqStatus
+		}
 
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
@@ -284,9 +309,9 @@ func updatePostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 
 		_, err = tx.ExecContext(ctx, `
 			UPDATE posts
-			SET title = ?, caption = ?, hashtags = ?, scheduled_at = ?, updated_at = CURRENT_TIMESTAMP
+			SET title = ?, caption = ?, hashtags = ?, scheduled_at = ?, status = ?, updated_at = CURRENT_TIMESTAMP
 			WHERE id = ?
-		`, title, caption, hashtags, scheduledAt, id)
+		`, title, caption, hashtags, scheduledAt, status, id)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -359,18 +384,6 @@ func deployPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 		}
 		defer func() { _ = tx.Rollback() }()
 
-		_, err = tx.ExecContext(ctx, `
-			UPDATE posts
-			SET scheduled_at = CURRENT_TIMESTAMP,
-			    status = 'scheduled',
-			    updated_at = CURRENT_TIMESTAMP
-			WHERE id = ?
-		`, id)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-
 		// Reset job pending/failed agar langsung dieksekusi scheduler
 		_, err = tx.ExecContext(ctx, `
 			UPDATE publish_jobs
@@ -437,6 +450,28 @@ func deployPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			addedJobIDs = append(addedJobIDs, jobID)
 		}
 
+		var totalJobs int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM publish_jobs WHERE post_id = ?`, id).Scan(&totalJobs); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if totalJobs == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pilih minimal 1 akun tujuan sebelum menayangkan draf"})
+			return
+		}
+
+		_, err = tx.ExecContext(ctx, `
+			UPDATE posts
+			SET scheduled_at = CURRENT_TIMESTAMP,
+			    status = 'scheduled',
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE id = ?
+		`, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
 		if err := tx.Commit(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -452,6 +487,188 @@ func deployPostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			broker.Publish(Event{Type: "post.deployed", Payload: payload})
 		}
 		writeJSON(w, http.StatusOK, payload)
+	}
+}
+
+func duplicatePostHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		id := chi.URLParam(r, "id")
+
+		var mediaAssetID, title, caption, hashtags, scheduledAt string
+		err := db.QueryRowContext(ctx, `
+			SELECT media_asset_id, title, caption, hashtags, scheduled_at
+			FROM posts WHERE id = ?
+		`, id).Scan(&mediaAssetID, &title, &caption, &hashtags, &scheduledAt)
+		if err == sql.ErrNoRows {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "post tidak ditemukan"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		type jobSeed struct {
+			accountID   string
+			platform    string
+			optionsJSON string
+		}
+		var seeds []jobSeed
+		rows, err := db.QueryContext(ctx, `
+			SELECT account_id, platform, platform_options_json
+			FROM publish_jobs WHERE post_id = ?
+		`, id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		for rows.Next() {
+			var js jobSeed
+			if err := rows.Scan(&js.accountID, &js.platform, &js.optionsJSON); err == nil {
+				seeds = append(seeds, js)
+			}
+		}
+		_ = rows.Close()
+
+		newID := uuid.NewString()
+		newTitle := title + " (Salinan)"
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO posts (id, media_asset_id, title, caption, hashtags, scheduled_at, status)
+			VALUES (?, ?, ?, ?, ?, ?, 'draft')
+		`, newID, mediaAssetID, newTitle, caption, hashtags, scheduledAt)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		clonedJobIDs := make([]string, 0, len(seeds))
+		for _, js := range seeds {
+			jobID := uuid.NewString()
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO publish_jobs (id, post_id, account_id, platform, platform_options_json, status, next_run_at)
+				VALUES (?, ?, ?, ?, ?, 'pending', ?)
+			`, jobID, newID, js.accountID, js.platform, js.optionsJSON, scheduledAt)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			clonedJobIDs = append(clonedJobIDs, jobID)
+		}
+
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		if broker != nil {
+			broker.Publish(Event{
+				Type:    "post.created",
+				Payload: map[string]any{"id": newID, "title": newTitle, "status": "draft", "jobs": clonedJobIDs},
+			})
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"id":     newID,
+			"status": "draft",
+		})
+	}
+}
+
+func retryAllFailedJobsHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		rows, err := db.QueryContext(ctx, `
+			SELECT j.id, j.post_id, COALESCE(j.platform_container_id, '')
+			FROM publish_jobs j
+			JOIN posts p ON p.id = j.post_id
+			JOIN media_assets m ON m.id = p.media_asset_id
+			WHERE j.status = 'failed'
+			  AND m.status != 'cleaned'
+		`)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		type failedTarget struct {
+			id          string
+			postID      string
+			containerID string
+		}
+		var targets []failedTarget
+		for rows.Next() {
+			var ft failedTarget
+			if err := rows.Scan(&ft.id, &ft.postID, &ft.containerID); err == nil {
+				targets = append(targets, ft)
+			}
+		}
+		_ = rows.Close()
+
+		if len(targets) == 0 {
+			writeJSON(w, http.StatusOK, map[string]int{"retried": 0})
+			return
+		}
+
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		affectedPosts := make(map[string]struct{})
+		for _, ft := range targets {
+			nextStatus := "pending"
+			if ft.containerID != "" {
+				nextStatus = "polling"
+			}
+			_, err := tx.ExecContext(ctx, `
+				UPDATE publish_jobs
+				SET status = ?,
+				    attempt_count = 0,
+				    next_run_at = CURRENT_TIMESTAMP,
+				    locked_at = NULL,
+				    last_error = NULL,
+				    updated_at = CURRENT_TIMESTAMP
+				WHERE id = ?
+			`, nextStatus, ft.id)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			_, _ = tx.ExecContext(ctx, `
+				INSERT INTO job_logs (publish_job_id, level, message)
+				VALUES (?, 'info', 'Bulk retry gagal dipicu dari dashboard')
+			`, ft.id)
+			affectedPosts[ft.postID] = struct{}{}
+		}
+
+		for postID := range affectedPosts {
+			_, _ = tx.ExecContext(ctx, `
+				UPDATE posts SET status = 'scheduled', updated_at = CURRENT_TIMESTAMP WHERE id = ?
+			`, postID)
+		}
+
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		if broker != nil {
+			broker.Publish(Event{
+				Type:    "job.retried",
+				Payload: map[string]any{"retried": len(targets)},
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"retried": len(targets)})
 	}
 }
 
@@ -493,7 +710,8 @@ func retryJobHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 		if containerID != "" {
 			nextStatus = "polling"
 		}
-		_, err = db.ExecContext(r.Context(), `
+		// Job yang sudah tayang akan terkirim dua kali, dan yang masih terjadwal akan tayang terlalu awal
+		res, err := db.ExecContext(r.Context(), `
 			UPDATE publish_jobs
 			SET status = ?,
 			    attempt_count = 0,
@@ -501,10 +719,14 @@ func retryJobHandler(db *sql.DB, broker *SSEBroker) http.HandlerFunc {
 			    locked_at = NULL,
 			    last_error = NULL,
 			    updated_at = CURRENT_TIMESTAMP
-			WHERE id = ?
+			WHERE id = ? AND (status = 'failed' OR (status = 'pending' AND COALESCE(last_error, '') != ''))
 		`, nextStatus, id)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "hanya job yang gagal yang bisa dicoba lagi"})
 			return
 		}
 		_, _ = db.ExecContext(r.Context(), `UPDATE posts SET status = 'scheduled', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, postID)

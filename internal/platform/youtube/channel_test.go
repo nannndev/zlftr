@@ -40,16 +40,16 @@ func TestFetchChannel(t *testing.T) {
 	t.Cleanup(func() { youtubeAnalyticsBaseURL = prev })
 
 	p := New(config.Config{})
-	ch, err := p.FetchChannel(context.Background(), "tok")
+	ch, err := p.FetchChannel(context.Background(), "tok", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.Views != 900 || *ch.Subscribers != 12 || len(ch.Videos) != 2 || ch.Videos[0].Views != 700 || ch.Videos[1].Privacy != "private" {
+	if *ch.Views != 900 || *ch.Subscribers != 12 || len(ch.Videos) != 2 || *ch.Videos[0].Views != 700 || ch.Videos[1].Privacy != "private" {
 		t.Fatalf("channel = %+v", ch)
 	}
 
 	empty = true
-	if ch, err = p.FetchChannel(context.Background(), "tok"); err != nil || len(ch.Videos) != 0 {
+	if ch, err = p.FetchChannel(context.Background(), "tok", ""); err != nil || len(ch.Videos) != 0 {
 		t.Fatalf("channel kosong: %+v, %v", ch, err)
 	}
 }

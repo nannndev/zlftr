@@ -11,7 +11,7 @@ Sistem ini dioptimalkan agar berjalan stabil di **1 VPS murah (1–2 vCPU, 1–2
 | **Backend & Worker** | Go (`net/http` / `chi`) | Single binary, konsumsi RAM rendah (\~30–60 MB), goroutine stabil untuk polling asinkron, dan tersedia SDK resmi Google untuk YouTube Data API v3. | 
 | **Frontend Dashboard** | React / Vue + Tailwind (Monochrome) | Di-build menjadi aset statis (`web/dist/`) lalu di-embed ke binary Go via `//go:embed`, tanpa butuh runtime Node.js di server produksi. | 
 | **Database & Queue** | SQLite 3 (WAL Mode) | Nol dependensi eksternal (tanpa PostgreSQL/Redis). Satu file `.db` menampung akun, token terenkripsi, jadwal, dan tabel job queue yang persisten. | 
-| **Staging Storage** | Cloudflare R2 (S3-Compatible) | Free tier 10 GB/bulan dan biaya egress Rp 0, ideal untuk mekanisme *pull-from-URL* milik Meta dan TikTok. | 
+| **Staging Storage** | Cloudflare R2 (S3-Compatible) | Opsional. Semua platform sekarang menerima file langsung dari server, jadi R2 tidak dibutuhkan untuk menerbitkan. | 
 | **Media Pre-processor** | FFmpeg + FFprobe (CLI via `os/exec`) | Validasi aspek rasio 9:16, durasi, serta normalisasi codec ke H.264 + AAC agar tidak ditolak API platform. | 
 | **Live Progress** | Server-Sent Events (SSE) | Lebih ringan dari WebSocket untuk mendorong status transcoding dan publikasi real-time ke dashboard. | 
 
@@ -41,9 +41,9 @@ flowchart TB
     PW -->|"FILE_UPLOAD + Polling"| TT["TikTok Content Posting API"]
     PW -->|"Resumable Stream Upload"| YT["YouTube Data API v3"]
 
-    R2 -.->|"Pull Video"| IG
-    R2 -.->|"Pull Video"| TT
-    TMP -.->|"Stream Binary"| YT
+    TMP -.->|"Kirim file"| IG
+    TMP -.->|"Kirim file"| TT
+    TMP -.->|"Kirim file"| YT
 
     DB <--> TR
     TR -->|"Refresh Token Sebelum Expired"| IG
@@ -228,7 +228,7 @@ flowchart LR
 
 | Platform | Mekanisme Upload | Penanganan Khusus & Guardrail | 
 | ----- | ----- | ----- | 
-| **Instagram Reels** | `POST /{ig-user-id}/media` (`media_type=REELS`, `video_url` dari R2) → polling `GET /{creation_id}?fields=status_code` → `POST /{ig-user-id}/media_publish` | Wajib akun Professional (Business/Creator). Simpan `creation_id` ke `platform_container_id` agar retry tidak membuat container ganda. | 
+| **Instagram Reels** | `POST /{ig-user-id}/media` (`media_type=REELS`, `upload_type=resumable`) → `POST` file ke `uri` di `rupload.facebook.com` → polling `GET /{creation_id}?fields=status_code` → `POST /{ig-user-id}/media_publish` | Wajib akun Professional (Business/Creator). Simpan `creation_id` ke `platform_container_id` agar retry tidak membuat container ganda. | 
 | **TikTok** | `POST /v2/post/publish/video/init/` dengan `source_info.source = "FILE_UPLOAD"`, `PUT` file per potongan → polling `/v2/post/publish/status/fetch/` | Sebelum aplikasi lolos audit TikTok, default privacy diatur ke `SELF_ONLY` via `platform_options_json` agar upload tidak ditolak API. | 
 | **YouTube Shorts** | Resumable upload langsung dari `local_ready_path` menggunakan Google Go SDK (`youtube/v3`) | Pastikan OAuth Consent Screen sudah berstatus **Production** (bukan Testing) agar refresh token tidak mati setiap 7 hari. Pantau estimasi kuota (default 10.000 unit/hari). | 
 
@@ -249,7 +249,7 @@ flowchart LR
 | `POST` | `/api/jobs/:id/retry` | Mengulang job yang gagal secara manual tanpa mengulang platform yang sudah sukses. | 
 | `GET` | `/api/events` | Stream SSE untuk update progress transcoding, polling IG/TikTok, dan status publish secara real-time. | 
 | `GET` | `/api/accounts` | Menampilkan daftar akun IG, TikTok, dan YouTube yang terhubung beserta masa aktif token. | 
-| `GET` | `/api/accounts/:id/channel` | Angka channel dan 50 video terbaru langsung dari platform (baru YouTube). |
+| `GET` | `/api/accounts/:id/channel` | Angka akun dan video terbaru langsung dari platform (YouTube dan TikTok). |
 | `GET` | `/api/oauth/:platform/start` | Memulai alur OAuth 2.0 (menghasilkan state CSRF + redirect URL). | 
 | `GET` | `/api/oauth/:platform/callback` | Menukar authorization code menjadi token, mengenkripsi dengan AES-256-GCM, lalu menyimpan ke SQLite. | 
 

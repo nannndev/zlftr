@@ -34,8 +34,8 @@ const CHAPTERS: { title: string; body: React.ReactNode }[] = [
         </p>
         <p>
           YouTube paling mudah untuk memulai. Di TikTok, pilih platform Desktop kalau zlftr dibuka
-          lewat localhost, atau Web kalau memakai HTTPS. Instagram mengambil video lewat tautan, jadi
-          butuh Cloudflare R2.
+          lewat localhost, atau Web kalau memakai HTTPS. Instagram butuh
+          akun Business atau Creator yang terhubung ke Halaman Facebook.
         </p>
       </>
     ),
@@ -161,7 +161,7 @@ export function GuideTab({
     {
       done: Object.values(health?.providers ?? {}).some(Boolean),
       title: "Isi kredensial satu platform",
-      hint: "Mulai dari YouTube, yang tidak butuh R2.",
+      hint: "Mulai dari YouTube, yang paling mudah.",
     },
     {
       done: accounts.some((a) => a.status === "active"),

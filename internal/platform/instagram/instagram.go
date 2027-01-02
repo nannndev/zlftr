@@ -3,10 +3,13 @@ package instagram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +17,12 @@ import (
 	"github.com/username/zlftr/internal/platform"
 )
 
-var graphBaseURL = "https://graph.facebook.com/v21.0"
+const (
+	graphVersion = "v27.0"
+	scopes       = "instagram_basic,instagram_content_publish,instagram_manage_insights,pages_show_list,pages_read_engagement,business_management"
+)
+
+var graphBaseURL = "https://graph.facebook.com/" + graphVersion
 
 type Provider struct {
 	cfg        config.Config
@@ -24,7 +32,7 @@ type Provider struct {
 func New(cfg config.Config) *Provider {
 	return &Provider{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: &http.Client{Timeout: 10 * time.Minute},
 	}
 }
 
@@ -44,8 +52,8 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	q.Set("redirect_uri", p.redirectURI())
 	q.Set("state", state)
 	q.Set("response_type", "code")
-	q.Set("scope", "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement")
-	return "https://www.facebook.com/v21.0/dialog/oauth?" + q.Encode(), nil
+	q.Set("scope", scopes)
+	return "https://www.facebook.com/" + graphVersion + "/dialog/oauth?" + q.Encode(), nil
 }
 
 func (p *Provider) ExchangeCode(ctx context.Context, code, _ string) ([]platform.TokenBundle, error) {
@@ -128,13 +136,20 @@ func (p *Provider) ExchangeCode(ctx context.Context, code, _ string) ([]platform
 				ExpiresAt:         time.Now().UTC().Add(time.Duration(expiresIn) * time.Second),
 				ExternalAccountID: page.IG.ID,
 				DisplayName:       display,
-				Scopes:            "instagram_basic,instagram_content_publish,pages_show_list",
+				Scopes:            scopes,
 			})
 		}
 	}
 
+	if len(pagesResp.Data) == 0 {
+		return nil, fmt.Errorf("Facebook tidak memberikan satu pun Halaman. Pastikan akun Facebook ini mengelola sebuah Halaman, lalu centang Halaman itu saat login")
+	}
 	if len(bundles) == 0 {
-		return nil, fmt.Errorf("tidak ditemukan akun Instagram Business/Creator yang terhubung ke Facebook Page")
+		names := make([]string, len(pagesResp.Data))
+		for i, page := range pagesResp.Data {
+			names[i] = page.Name
+		}
+		return nil, fmt.Errorf("Halaman %s terbaca, tetapi belum ada akun Instagram Business/Creator yang terhubung. Hubungkan Instagram ke Halaman itu, lalu centang keduanya saat login", strings.Join(names, ", "))
 	}
 	return bundles, nil
 }
@@ -167,13 +182,20 @@ func (p *Provider) RefreshToken(ctx context.Context, currentAccessToken, _ strin
 	}, nil
 }
 
-// StartPublish membuat container Reels (step 1) dan mengembalikan creation_id untuk di-poll.
+// StartPublish membuat container Reels, mengirim filenya langsung ke Meta, lalu mengembalikan creation_id untuk di-poll.
 func (p *Provider) StartPublish(ctx context.Context, req platform.PublishRequest) (platform.PublishResult, error) {
-	if req.VideoURL == "" {
-		return platform.PublishResult{}, fmt.Errorf("Instagram Reels membutuhkan R2 public video URL (pastikan Cloudflare R2 dikonfigurasi)")
-	}
 	if req.ExternalAccountID == "" {
 		return platform.PublishResult{}, fmt.Errorf("external_account_id Instagram kosong")
+	}
+
+	f, err := os.Open(req.LocalPath)
+	if err != nil {
+		return platform.PublishResult{}, fmt.Errorf("buka file video gagal: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return platform.PublishResult{}, fmt.Errorf("baca ukuran file video gagal: %w", err)
 	}
 
 	var opts struct {
@@ -187,26 +209,30 @@ func (p *Provider) StartPublish(ctx context.Context, req platform.PublishRequest
 
 	form := url.Values{}
 	form.Set("media_type", "REELS")
-	form.Set("video_url", req.VideoURL)
+	form.Set("upload_type", "resumable")
 	form.Set("caption", platform.ComposeCaption(req.Caption, req.Hashtags))
 	form.Set("share_to_feed", fmt.Sprintf("%t", shareToFeed))
 	form.Set("access_token", req.AccessToken)
 
 	var createResp struct {
-		ID string `json:"id"`
+		ID  string `json:"id"`
+		URI string `json:"uri"`
 	}
 	endpoint := fmt.Sprintf("%s/%s/media", graphBaseURL, url.PathEscape(req.ExternalAccountID))
 	if err := p.postFormJSON(ctx, endpoint, form, &createResp); err != nil {
 		return platform.PublishResult{}, fmt.Errorf("buat container IG Reels gagal: %w", err)
 	}
-	if createResp.ID == "" {
-		return platform.PublishResult{}, fmt.Errorf("response container IG tidak berisi id")
+	if createResp.ID == "" || createResp.URI == "" {
+		return platform.PublishResult{}, fmt.Errorf("response container IG tidak berisi id atau alamat upload")
+	}
+	if err := p.upload(ctx, createResp.URI, req.AccessToken, f, info.Size()); err != nil {
+		return platform.PublishResult{}, fmt.Errorf("kirim video ke Instagram gagal: %w", err)
 	}
 
 	return platform.PublishResult{
 		ContainerID:   createResp.ID,
 		PendingPoll:   true,
-		StatusMessage: "Container Reels dibuat, menunggu pemrosesan Meta",
+		StatusMessage: "Video terkirim, menunggu pemrosesan Meta",
 	}, nil
 }
 
@@ -276,6 +302,29 @@ func (p *Provider) PollStatus(ctx context.Context, req platform.PublishRequest, 
 	}
 }
 
+// shortcut: satu kiriman dari awal tanpa melanjutkan yang putus, pakai header offset kalau file besar sering gagal.
+func (p *Provider) upload(ctx context.Context, uri, accessToken string, body io.Reader, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uri, body)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Authorization", "OAuth "+accessToken)
+	req.Header.Set("offset", "0")
+	req.Header.Set("file_size", strconv.FormatInt(size, 10))
+	var resp struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	if err := p.doJSON(req, &resp); err != nil {
+		return err
+	}
+	if !resp.Success {
+		return fmt.Errorf("ditolak Meta: %s", resp.Message)
+	}
+	return nil
+}
+
 func (p *Provider) getJSON(ctx context.Context, rawURL string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -296,6 +345,11 @@ func (p *Provider) postFormJSON(ctx context.Context, rawURL string, form url.Val
 func (p *Provider) doJSON(req *http.Request, out any) error {
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
+		// Token dan app secret ada di query, jangan sampai ikut ke pesan error
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL, _, _ = strings.Cut(ue.URL, "?")
+		}
 		return err
 	}
 	defer resp.Body.Close()

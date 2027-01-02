@@ -9,8 +9,6 @@ import (
 	"github.com/username/zlftr/internal/platform"
 )
 
-var graphAnalyticsBaseURL = graphBaseURL
-
 // FetchVideoMetrics mengambil statistik Reels/video dari Instagram Graph API Insights.
 func (p *Provider) FetchVideoMetrics(ctx context.Context, accessToken, platformPostID string) (platform.VideoMetrics, error) {
 	if strings.TrimSpace(platformPostID) == "" {
@@ -18,10 +16,10 @@ func (p *Provider) FetchVideoMetrics(ctx context.Context, accessToken, platformP
 	}
 
 	q := url.Values{}
-	q.Set("metric", "plays,likes,comments,shares,saved")
+	q.Set("metric", "views,likes,comments,shares,saved")
 	q.Set("access_token", accessToken)
 
-	endpoint := fmt.Sprintf("%s/%s/insights?%s", strings.TrimRight(graphAnalyticsBaseURL, "/"), url.PathEscape(platformPostID), q.Encode())
+	endpoint := fmt.Sprintf("%s/%s/insights?%s", graphBaseURL, url.PathEscape(platformPostID), q.Encode())
 
 	var resp struct {
 		Data []struct {
@@ -47,7 +45,7 @@ func (p *Provider) FetchVideoMetrics(ctx context.Context, accessToken, platformP
 			val = item.TotalValue.Value
 		}
 		switch strings.ToLower(item.Name) {
-		case "plays", "views", "ig_reels_aggregated_all_plays_count":
+		case "views":
 			out.Views = val
 		case "likes":
 			out.Likes = val

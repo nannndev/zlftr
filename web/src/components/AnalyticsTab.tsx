@@ -281,9 +281,8 @@ export function AnalyticsTab({ accounts }: { accounts: Account[] }) {
     }
   }
 
-  // Baru YouTube yang izinnya cukup untuk membaca isi channel
   const channels = accounts.filter(
-    (acc) => acc.platform === "youtube" && (platform === "all" || platform === "youtube")
+    (acc) => platform === "all" || platform === acc.platform
   );
   const summary = data?.summary ?? EMPTY_SUMMARY;
   const daily = data?.daily ?? [];
@@ -355,7 +354,7 @@ export function AnalyticsTab({ accounts }: { accounts: Account[] }) {
 
       {channels.length > 0 && (
         <section className="space-y-3 pb-4 pt-2">
-          <h2 className="text-base">Di channel</h2>
+          <h2 className="text-base">Di akun Anda</h2>
           {channels.map((a) => (
             <ChannelPanel key={a.id} account={a} />
           ))}

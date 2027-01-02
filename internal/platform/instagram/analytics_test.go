@@ -14,7 +14,7 @@ func TestFetchVideoMetrics(t *testing.T) {
 		if r.URL.Path != "/17890001/insights" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		if r.URL.Query().Get("metric") != "plays,likes,comments,shares,saved" {
+		if r.URL.Query().Get("metric") != "views,likes,comments,shares,saved" {
 			t.Errorf("unexpected metric query: %s", r.URL.Query().Get("metric"))
 		}
 		if r.URL.Query().Get("access_token") != "ig-tok" {
@@ -23,7 +23,7 @@ func TestFetchVideoMetrics(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"data": [
-				{"name": "plays", "values": [{"value": 2500}]},
+				{"name": "views", "values": [{"value": 2500}]},
 				{"name": "likes", "values": [{"value": 120}]},
 				{"name": "comments", "values": [{"value": 15}]},
 				{"name": "shares", "values": [{"value": 30}]},
@@ -33,9 +33,9 @@ func TestFetchVideoMetrics(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prev := graphAnalyticsBaseURL
-	graphAnalyticsBaseURL = srv.URL
-	t.Cleanup(func() { graphAnalyticsBaseURL = prev })
+	prev := graphBaseURL
+	graphBaseURL = srv.URL
+	t.Cleanup(func() { graphBaseURL = prev })
 
 	p := New(config.Config{})
 	m, err := p.FetchVideoMetrics(context.Background(), "ig-tok", "17890001")

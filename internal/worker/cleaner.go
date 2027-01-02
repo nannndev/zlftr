@@ -13,8 +13,14 @@ import (
 // Selama 7 hari itu file dipertahankan supaya job yang gagal masih bisa dicoba lagi.
 func (s *Scheduler) tickCleanup(ctx context.Context) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, COALESCE(m.local_raw_path, ''), COALESCE(m.local_ready_path, ''), COALESCE(m.r2_object_key, '')
+		SELECT
+			m.id,
+			COALESCE(m.local_raw_path, ''),
+			COALESCE(m.local_ready_path, ''),
+			COALESCE(m.r2_object_key, ''),
+			COALESCE(mc.local_cover_path, '')
 		FROM media_assets m
+		LEFT JOIN media_covers mc ON mc.media_asset_id = m.id
 		WHERE m.status IN ('ready', 'failed')
 		  AND EXISTS (
 		      SELECT 1 FROM posts p
@@ -40,11 +46,12 @@ func (s *Scheduler) tickCleanup(ctx context.Context) {
 		rawPath   string
 		readyPath string
 		r2Key     string
+		coverPath string
 	}
 	var targets []cleanTarget
 	for rows.Next() {
 		var t cleanTarget
-		if err := rows.Scan(&t.id, &t.rawPath, &t.readyPath, &t.r2Key); err == nil {
+		if err := rows.Scan(&t.id, &t.rawPath, &t.readyPath, &t.r2Key, &t.coverPath); err == nil {
 			targets = append(targets, t)
 		}
 	}
@@ -62,6 +69,10 @@ func (s *Scheduler) tickCleanup(ctx context.Context) {
 		}
 		if t.readyPath != "" && t.readyPath != t.rawPath {
 			_ = os.Remove(t.readyPath)
+		}
+		if t.coverPath != "" {
+			_ = os.Remove(t.coverPath)
+			_, _ = s.db.ExecContext(ctx, `DELETE FROM media_covers WHERE media_asset_id = ?`, t.id)
 		}
 
 		_, err := s.db.ExecContext(ctx, `

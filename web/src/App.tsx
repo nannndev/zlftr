@@ -8,14 +8,17 @@ import { AnalyticsTab } from "@/components/AnalyticsTab";
 import { GuideTab } from "@/components/GuideTab";
 import { Intro } from "@/components/Intro";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { AgentBadge } from "@/components/AgentBadge";
 import { AccountsTab } from "@/components/AccountsTab";
 import {
   Account,
+  AgentActivity,
   HealthInfo,
   MediaAsset,
   MediaLibraryItem,
   Post,
   fetchAccounts,
+  fetchAgents,
   fetchHealth,
   fetchMediaLibrary,
   fetchPosts,
@@ -62,6 +65,7 @@ export default function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   const [posts, setPosts] = useState<Post[]>([]);
   const [media, setMedia] = useState<MediaLibraryItem[]>([]);
   const [activeMedia, setActiveMedia] = useState<MediaAsset | null>(null);
+  const [agents, setAgents] = useState<AgentActivity[]>([]);
   const [banner, setBanner] = useState<NoticeMessage | null>(null);
 
   function setTab(key: TabKey) {
@@ -167,6 +171,16 @@ export default function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     loadAll();
   }, [loadAll]);
 
+  // Server yang memutuskan kapan agent dianggap selesai, jadi tanyakan lagi selama masih ada yang aktif
+  const agentActive = agents.length > 0;
+  useEffect(() => {
+    const load = () => fetchAgents().then((res) => setAgents(res.agents), () => {});
+    load();
+    if (!agentActive) return;
+    const timer = window.setInterval(load, 15_000);
+    return () => window.clearInterval(timer);
+  }, [agentActive]);
+
   // Live SSE Event Stream
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -200,6 +214,8 @@ export default function App({ onLogout }: { onLogout?: () => Promise<void> }) {
           refreshPosts();
         } else if (msg.type.startsWith("account.")) {
           refreshAccounts();
+        } else if (msg.type === "agent.activity") {
+          setAgents(msg.payload.agents as AgentActivity[]);
         }
       } catch {
         // ignore malformed event
@@ -216,10 +232,6 @@ export default function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     {
       ok: !!health?.ffmpeg_available,
       text: health?.ffmpeg_available ? "FFmpeg siap" : "FFmpeg tidak ada",
-    },
-    {
-      ok: !!health?.r2_configured,
-      text: health?.r2_configured ? "R2 siap" : "R2 belum diatur",
     },
   ];
 
@@ -383,6 +395,7 @@ export default function App({ onLogout }: { onLogout?: () => Promise<void> }) {
         )}
       </main>
 
+      <AgentBadge agents={agents} />
       {showIntro && <Intro onClose={closeIntro} onTour={beginTour} />}
     </div>
   );

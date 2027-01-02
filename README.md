@@ -61,6 +61,8 @@ Client lain (Claude Desktop, Cursor, dan sejenisnya):
 - `create_post` wajib memilih `scheduled_at` (waktu yang akan datang, dengan offset zona waktu) atau `publish_now`.
 - `ZLFTR_API_TOKEN` harus sama dengan yang di `.env` daemon. Skrip lain memakai header `Authorization: Bearer <token>`.
 
+Daftar lengkap tool, parameter, contoh, dan arti status: [docs/mcp.md](./docs/mcp.md).
+
 ## Login dan Akses
 
 - **Tanpa `ZLFTR_PASSWORD`**, zlftr hanya melayani komputer tempat ia berjalan (`localhost`). Perangkat lain, reverse proxy, dan container Docker ditolak.

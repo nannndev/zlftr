@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/username/zlftr/internal/api"
@@ -149,10 +151,10 @@ func TestMediaUploadAndPostLifecycle(t *testing.T) {
 		t.Fatalf("list posts tidak sesuai: %+v", listOut)
 	}
 
-	// 5. Retry job & read logs
+	// 5. Job yang masih terjadwal tidak boleh tayang lewat retry
 	retryResp, err := http.Post(srv.URL+"/api/jobs/"+postOut.JobIDs[0]+"/retry", "application/json", nil)
-	if err != nil || retryResp.StatusCode != http.StatusOK {
-		t.Fatalf("retry job gagal: %v", err)
+	if err != nil || retryResp.StatusCode != http.StatusConflict {
+		t.Fatalf("retry job terjadwal harus ditolak: %v %v", retryResp, err)
 	}
 	_ = retryResp.Body.Close()
 
@@ -161,13 +163,6 @@ func TestMediaUploadAndPostLifecycle(t *testing.T) {
 		t.Fatalf("fetch job logs gagal: %v", err)
 	}
 	defer logsResp.Body.Close()
-	var logsOut struct {
-		Logs []map[string]any `json:"logs"`
-	}
-	_ = json.NewDecoder(logsResp.Body).Decode(&logsOut)
-	if len(logsOut.Logs) == 0 {
-		t.Fatalf("seharusnya ada minimal 1 log retry")
-	}
 }
 
 type stubMetricsProvider struct {
@@ -459,5 +454,239 @@ func TestAnalyticsSyncAndOverview(t *testing.T) {
 	}
 	if len(ovOut.TopVideos) != 2 || ovOut.TopVideos[0].JobID != "j-yt" || ovOut.TopVideos[0].Views != 2000 {
 		t.Fatalf("top_videos tidak sesuai: %+v", ovOut.TopVideos)
+	}
+
+	// Verify GET /api/analytics/export.csv?platform=all&days=7
+	csvResp, err := http.Get(srv.URL + "/api/analytics/export.csv?platform=all&days=7")
+	if err != nil || csvResp.StatusCode != http.StatusOK {
+		t.Fatalf("analytics export csv gagal: %v", err)
+	}
+	ct := csvResp.Header.Get("Content-Type")
+	if !strings.Contains(ct, "text/csv") {
+		t.Fatalf("expected text/csv content-type, got %q", ct)
+	}
+	csvBytes, _ := io.ReadAll(csvResp.Body)
+	_ = csvResp.Body.Close()
+	csvText := string(csvBytes)
+	if !strings.Contains(csvText, "date,platform,views,likes,comments,shares,published") ||
+		!strings.Contains(csvText, "Viral Short") {
+		t.Fatalf("isi CSV tidak lengkap:\n%s", csvText)
+	}
+}
+
+func TestPresetsCoversDraftsDuplicateAndBulkRetry(t *testing.T) {
+	srv, store, _ := setupFullTestEnv(t)
+
+	// 1. Presets CRUD
+	presetPayload, _ := json.Marshal(map[string]string{
+		"name":     "Gym Hook",
+		"caption":  "Angkat berat hari ini",
+		"hashtags": "#gym #powerlifting",
+	})
+	prResp, err := http.Post(srv.URL+"/api/presets", "application/json", bytes.NewReader(presetPayload))
+	if err != nil || prResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create preset gagal: err=%v status=%d", err, prResp.StatusCode)
+	}
+	var createdPreset struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	_ = json.NewDecoder(prResp.Body).Decode(&createdPreset)
+	_ = prResp.Body.Close()
+	if createdPreset.ID == "" || createdPreset.Name != "Gym Hook" {
+		t.Fatalf("preset response tidak sesuai: %+v", createdPreset)
+	}
+
+	listPrResp, err := http.Get(srv.URL + "/api/presets")
+	if err != nil || listPrResp.StatusCode != http.StatusOK {
+		t.Fatalf("list presets gagal: %v", err)
+	}
+	var listPrOut struct {
+		Presets []struct {
+			ID string `json:"id"`
+		} `json:"presets"`
+	}
+	_ = json.NewDecoder(listPrResp.Body).Decode(&listPrOut)
+	_ = listPrResp.Body.Close()
+	if len(listPrOut.Presets) != 1 || listPrOut.Presets[0].ID != createdPreset.ID {
+		t.Fatalf("list presets tidak sesuai: %+v", listPrOut)
+	}
+
+	delPrReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/presets/"+createdPreset.ID, nil)
+	delPrResp, err := http.DefaultClient.Do(delPrReq)
+	if err != nil || delPrResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete preset gagal: %v", err)
+	}
+	_ = delPrResp.Body.Close()
+
+	// 2. Upload media & attach custom cover (multipart), get cover, check has_cover, delete cover
+	var vBody bytes.Buffer
+	vmw := multipart.NewWriter(&vBody)
+	vfw, _ := vmw.CreateFormFile("video", "deadlift.mp4")
+	_, _ = vfw.Write([]byte("fake-mp4-content"))
+	_ = vmw.Close()
+	vResp, err := http.Post(srv.URL+"/api/media/upload", vmw.FormDataContentType(), &vBody)
+	if err != nil || vResp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload media gagal: %v", err)
+	}
+	var vOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(vResp.Body).Decode(&vOut)
+	_ = vResp.Body.Close()
+
+	var cBody bytes.Buffer
+	cmw := multipart.NewWriter(&cBody)
+	cfw, _ := cmw.CreateFormFile("cover", "thumb.jpg")
+	fakeJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'}
+	_, _ = cfw.Write(fakeJPEG)
+	_ = cmw.Close()
+
+	cResp, err := http.Post(srv.URL+"/api/media/"+vOut.ID+"/cover", cmw.FormDataContentType(), &cBody)
+	if err != nil || cResp.StatusCode != http.StatusOK {
+		t.Fatalf("upload cover gagal: err=%v status=%d", err, cResp.StatusCode)
+	}
+	var cOut struct {
+		HasCover bool   `json:"has_cover"`
+		CoverURL string `json:"cover_url"`
+	}
+	_ = json.NewDecoder(cResp.Body).Decode(&cOut)
+	_ = cResp.Body.Close()
+	if !cOut.HasCover || cOut.CoverURL != "/api/media/"+vOut.ID+"/cover" {
+		t.Fatalf("upload cover out tidak sesuai: %+v", cOut)
+	}
+
+	// GET /api/media/{id} & GET /api/media/{id}/cover
+	mGetResp, err := http.Get(srv.URL + "/api/media/" + vOut.ID)
+	if err != nil || mGetResp.StatusCode != http.StatusOK {
+		t.Fatalf("get media gagal: %v", err)
+	}
+	var mGetOut struct {
+		HasCover bool `json:"has_cover"`
+	}
+	_ = json.NewDecoder(mGetResp.Body).Decode(&mGetOut)
+	_ = mGetResp.Body.Close()
+	if !mGetOut.HasCover {
+		t.Fatalf("expected has_cover=true pada GET /api/media/{id}")
+	}
+
+	covGetResp, err := http.Get(srv.URL + "/api/media/" + vOut.ID + "/cover")
+	if err != nil || covGetResp.StatusCode != http.StatusOK {
+		t.Fatalf("get cover gagal: %v status=%d", err, covGetResp.StatusCode)
+	}
+	covBytes, _ := io.ReadAll(covGetResp.Body)
+	_ = covGetResp.Body.Close()
+	if !bytes.Equal(covBytes, fakeJPEG) {
+		t.Fatalf("bytes cover tidak cocok")
+	}
+
+	covDelReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/media/"+vOut.ID+"/cover", nil)
+	covDelResp, err := http.DefaultClient.Do(covDelReq)
+	if err != nil || covDelResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete cover gagal: %v", err)
+	}
+	_ = covDelResp.Body.Close()
+
+	cov404Resp, _ := http.Get(srv.URL + "/api/media/" + vOut.ID + "/cover")
+	if cov404Resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cover setelah dihapus seharusnya 404, dapat %d", cov404Resp.StatusCode)
+	}
+	_ = cov404Resp.Body.Close()
+
+	// 3. Draft post creation (0 targets allowed), deploy validation, deploy with targets, duplicate
+	draftPayload, _ := json.Marshal(map[string]any{
+		"media_asset_id": vOut.ID,
+		"title":          "PR Squat 200kg",
+		"caption":        "Fokus form",
+		"hashtags":       "#squat",
+		"is_draft":       true,
+		"targets":        []any{},
+	})
+	dResp, err := http.Post(srv.URL+"/api/posts", "application/json", bytes.NewReader(draftPayload))
+	if err != nil || dResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create draft gagal: err=%v status=%d", err, dResp.StatusCode)
+	}
+	var draftOut struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	_ = json.NewDecoder(dResp.Body).Decode(&draftOut)
+	_ = dResp.Body.Close()
+	if draftOut.Status != "draft" {
+		t.Fatalf("expected status=draft, got %q", draftOut.Status)
+	}
+
+	// Deploying draft with 0 targets -> 400
+	badDepResp, err := http.Post(srv.URL+"/api/posts/"+draftOut.ID+"/deploy", "application/json", nil)
+	if err != nil || badDepResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("deploy draft tanpa target seharusnya 400, dapat %d", badDepResp.StatusCode)
+	}
+	_ = badDepResp.Body.Close()
+
+	// Deploy draft with 1 target -> 200 & status flips to scheduled
+	goodDepBody, _ := json.Marshal(map[string]any{
+		"targets": []map[string]any{{"account_id": "acc-yt"}},
+	})
+	goodDepResp, err := http.Post(srv.URL+"/api/posts/"+draftOut.ID+"/deploy", "application/json", bytes.NewReader(goodDepBody))
+	if err != nil || goodDepResp.StatusCode != http.StatusOK {
+		t.Fatalf("deploy draft dengan target gagal: err=%v status=%d", err, goodDepResp.StatusCode)
+	}
+	_ = goodDepResp.Body.Close()
+
+	var postStatusAfterDeploy string
+	_ = store.QueryRow(`SELECT status FROM posts WHERE id = ?`, draftOut.ID).Scan(&postStatusAfterDeploy)
+	if postStatusAfterDeploy != "scheduled" {
+		t.Fatalf("status post setelah deploy draf = %q, harap scheduled", postStatusAfterDeploy)
+	}
+
+	// Duplicate post -> 201 draft with cloned jobs
+	dupResp, err := http.Post(srv.URL+"/api/posts/"+draftOut.ID+"/duplicate", "application/json", nil)
+	if err != nil || dupResp.StatusCode != http.StatusCreated {
+		t.Fatalf("duplicate post gagal: err=%v status=%d", err, dupResp.StatusCode)
+	}
+	var dupOut struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	_ = json.NewDecoder(dupResp.Body).Decode(&dupOut)
+	_ = dupResp.Body.Close()
+	if dupOut.ID == "" || dupOut.Status != "draft" {
+		t.Fatalf("duplicate response tidak sesuai: %+v", dupOut)
+	}
+	var dupTitle string
+	var dupJobs int
+	_ = store.QueryRow(`SELECT title FROM posts WHERE id = ?`, dupOut.ID).Scan(&dupTitle)
+	_ = store.QueryRow(`SELECT COUNT(1) FROM publish_jobs WHERE post_id = ? AND status = 'pending'`, dupOut.ID).Scan(&dupJobs)
+	if dupTitle != "PR Squat 200kg (Salinan)" || dupJobs != 1 {
+		t.Fatalf("duplikat DB tidak sesuai: title=%q jobs=%d", dupTitle, dupJobs)
+	}
+
+	// 4. Bulk retry failed jobs (skips cleaned media, retries non-cleaned failed jobs)
+	_, _ = store.Exec(`UPDATE media_assets SET status = 'ready' WHERE id = ?`, vOut.ID)
+	_, _ = store.Exec(`UPDATE publish_jobs SET status = 'failed', attempt_count = 4, last_error = 'timeout' WHERE post_id = ?`, draftOut.ID)
+	_, _ = store.Exec(`UPDATE posts SET status = 'failed' WHERE id = ?`, draftOut.ID)
+
+	// Also seed a cleaned media with a failed job that must NOT be retried
+	_, _ = store.Exec(`INSERT INTO media_assets (id, original_filename, status) VALUES ('m-clean', 'old.mp4', 'cleaned')`)
+	_, _ = store.Exec(`INSERT INTO posts (id, media_asset_id, title, scheduled_at, status) VALUES ('p-clean', 'm-clean', 'Old', CURRENT_TIMESTAMP, 'failed')`)
+	_, _ = store.Exec(`INSERT INTO publish_jobs (id, post_id, account_id, platform, status, next_run_at) VALUES ('j-clean', 'p-clean', 'acc-ig', 'instagram', 'failed', CURRENT_TIMESTAMP)`)
+
+	bulkResp, err := http.Post(srv.URL+"/api/jobs/retry-failed", "application/json", nil)
+	if err != nil || bulkResp.StatusCode != http.StatusOK {
+		t.Fatalf("bulk retry gagal: err=%v status=%d", err, bulkResp.StatusCode)
+	}
+	var bulkOut struct {
+		Retried int `json:"retried"`
+	}
+	_ = json.NewDecoder(bulkResp.Body).Decode(&bulkOut)
+	_ = bulkResp.Body.Close()
+	if bulkOut.Retried != 1 {
+		t.Fatalf("expected retried=1, got %d", bulkOut.Retried)
+	}
+	var retriedJobStatus, cleanedJobStatus string
+	_ = store.QueryRow(`SELECT status FROM publish_jobs WHERE post_id = ?`, draftOut.ID).Scan(&retriedJobStatus)
+	_ = store.QueryRow(`SELECT status FROM publish_jobs WHERE id = 'j-clean'`).Scan(&cleanedJobStatus)
+	if retriedJobStatus != "pending" || cleanedJobStatus != "failed" {
+		t.Fatalf("status setelah bulk retry tidak sesuai: retried=%q cleaned=%q", retriedJobStatus, cleanedJobStatus)
 	}
 }

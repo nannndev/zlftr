@@ -28,7 +28,7 @@ interface AccountsTabProps {
 const PLATFORMS: { key: PlatformName; note: string; env: [string, string] }[] = [
   {
     key: "instagram",
-    note: "Perlu akun Business atau Creator yang terhubung ke Halaman Facebook, dan R2 yang sudah diatur.",
+    note: "Perlu akun Business atau Creator yang terhubung ke Halaman Facebook.",
     env: ["META_APP_ID", "META_APP_SECRET"],
   },
   {

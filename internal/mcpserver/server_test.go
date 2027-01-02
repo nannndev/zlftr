@@ -53,6 +53,20 @@ func TestAgentFlow(t *testing.T) {
 	}
 	defer cs.Close()
 
+	doc, err := os.ReadFile("../../docs/mcp.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if !strings.Contains(string(doc), "### `"+tool.Name+"`") {
+			t.Errorf("docs/mcp.md belum menjelaskan %s", tool.Name)
+		}
+	}
+
 	call := func(name string, args map[string]any) (map[string]any, string, bool) {
 		t.Helper()
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
@@ -121,14 +135,44 @@ func TestAgentFlow(t *testing.T) {
 
 	refused("delete_video", "409", map[string]any{"id": video})
 	ok("publish_post_now", map[string]any{"id": id})
-	ok("get_job_logs", map[string]any{"id": job["id"]})
+	refused("retry_job", "409", map[string]any{"id": job["id"]})
+	for _, status := range []string{"published", "failed"} {
+		if _, err := store.Exec(`UPDATE publish_jobs SET status = ? WHERE id = ?`, status, job["id"]); err != nil {
+			t.Fatal(err)
+		}
+		if status == "published" {
+			refused("retry_job", "409", map[string]any{"id": job["id"]})
+		}
+	}
 	ok("retry_job", map[string]any{"id": job["id"]})
+	if logs := ok("get_job_logs", map[string]any{"id": job["id"]})["logs"].([]any); len(logs) == 0 {
+		t.Fatal("retry harus tercatat di log")
+	}
 	ok("delete_post", map[string]any{"id": id})
 	ok("get_video", map[string]any{"id": video})
 	ok("retranscode_video", map[string]any{"id": video})
 	ok("delete_video", map[string]any{"id": video})
 	for _, name := range []string{"get_status", "list_accounts", "list_videos", "get_analytics", "sync_analytics"} {
 		ok(name, map[string]any{})
+	}
+	if others := ok("get_status", map[string]any{})["other_agents"].([]any); len(others) != 0 {
+		t.Fatalf("agent melihat dirinya sendiri: %v", others)
+	}
+	ct2, st2 := mcp.NewInMemoryTransports()
+	if _, err := New(srv.URL, token).Connect(ctx, st2, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs2, err := mcp.NewClient(&mcp.Implementation{Name: "lain"}, nil).Connect(ctx, ct2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs2.Close()
+	if _, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "list_posts", Arguments: map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	others := ok("get_status", map[string]any{})["other_agents"].([]any)
+	if len(others) != 1 || others[0].(map[string]any)["name"] != "lain" || others[0].(map[string]any)["tool"] != "list_posts" {
+		t.Fatalf("agent lain harus terlihat: %v", others)
 	}
 	refused("connect_account", "400", map[string]any{"platform": "youtube"})
 	refused("refresh_account", "400", map[string]any{"id": "yt"})

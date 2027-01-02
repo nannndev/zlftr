@@ -4,7 +4,9 @@ package mcpserver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +17,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,6 +27,7 @@ import (
 const instructions = `zlftr publishes short vertical videos to Instagram Reels, TikTok and YouTube Shorts.
 
 Typical flow: get_status -> list_accounts -> upload_video -> create_post -> list_posts (with post_id) to follow each platform job.
+- If get_status lists other_agents, someone else is using zlftr right now. Tell the user, and check list_posts before you create, change or delete anything.
 - A post can be created right after upload; its jobs wait until the video status is "ready". If the video becomes "failed", read error_message, then retranscode_video or upload again.
 - Publishing is public and cannot be undone from here. Confirm title, caption, accounts and time with the user before create_post with publish_now, publish_post_now, or any delete.
 - Files are removed once every job is published, or 7 days after a job failed (video status "cleaned"). Until then use retry_job on the failed job; a cleaned video cannot be published again, upload it again instead.
@@ -100,11 +105,16 @@ type analyticsArgs struct {
 	Days     int    `json:"days,omitempty" jsonschema:"window in days, 1-365, default 30"`
 }
 
-type client struct{ base, token string }
+type client struct{ base, token, session string }
+
+// caller menandai permintaan HTTP dengan agent dan tool asalnya, supaya dashboard bisa menampilkannya.
+type caller struct{ agent, tool string }
+
+type callerKey struct{}
 
 // New membuat MCP server yang meneruskan tool call ke daemon zlftr di baseURL.
 func New(baseURL, token string) *mcp.Server {
-	c := client{base: baseURL, token: token}
+	c := client{base: baseURL, token: token, session: rand.Text()}
 	s := mcp.NewServer(&mcp.Implementation{Name: "zlftr", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: instructions})
 
 	yes, no := true, false
@@ -114,8 +124,8 @@ func New(baseURL, token string) *mcp.Server {
 	remote := &mcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &yes}
 	destroy := &mcp.ToolAnnotations{DestructiveHint: &yes, OpenWorldHint: &no}
 
-	add(s, "get_status", "Server time, FFmpeg and R2 availability, and which platforms have OAuth credentials.", read,
-		func(ctx context.Context, _ none) (any, error) { return c.call(ctx, "GET", "/api/health", nil) })
+	add(s, "get_status", "Server time, FFmpeg and R2 availability, which platforms have OAuth credentials, and other agents using zlftr right now.", read,
+		c.status)
 
 	add(s, "list_accounts", "Connected accounts with status and token expiry.", read,
 		func(ctx context.Context, _ none) (any, error) { return c.call(ctx, "GET", "/api/accounts", nil) })
@@ -162,7 +172,7 @@ func New(baseURL, token string) *mcp.Server {
 		func(ctx context.Context, a idArg) (any, error) {
 			return c.call(ctx, "DELETE", "/api/posts/"+url.PathEscape(a.ID), nil)
 		})
-	add(s, "retry_job", "Retry one failed publish job. Never use it on a published job: it would publish twice.", publish,
+	add(s, "retry_job", "Retry one failed publish job. Scheduled and published jobs are refused.", publish,
 		func(ctx context.Context, a idArg) (any, error) {
 			return c.call(ctx, "POST", "/api/jobs/"+url.PathEscape(a.ID)+"/retry", nil)
 		})
@@ -187,10 +197,36 @@ func New(baseURL, token string) *mcp.Server {
 
 func add[In any](s *mcp.Server, name, desc string, ann *mcp.ToolAnnotations, fn func(context.Context, In) (any, error)) {
 	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc, Annotations: ann},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-			out, err := fn(ctx, in)
+		func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+			who := caller{tool: name}
+			if p := req.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
+				who.agent = cmp.Or(p.ClientInfo.Title, p.ClientInfo.Name)
+			}
+			out, err := fn(context.WithValue(ctx, callerKey{}, who), in)
 			return nil, out, err
 		})
+}
+
+func (c client) status(ctx context.Context, _ none) (any, error) {
+	raw, err := c.call(ctx, "GET", "/api/health", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if raw, err = c.call(ctx, "GET", "/api/agents", nil); err != nil {
+		return nil, err
+	}
+	var others struct {
+		Agents []any `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &others); err != nil {
+		return nil, err
+	}
+	out["other_agents"] = others.Agents
+	return out, nil
 }
 
 func (c client) listPosts(ctx context.Context, a listPostsArgs) (any, error) {
@@ -299,6 +335,16 @@ func (c client) do(ctx context.Context, method, path, contentType string, body i
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	who, _ := ctx.Value(callerKey{}).(caller)
+	req.Header.Set("X-Zlftr-Session", c.session)
+	req.Header.Set("X-Zlftr-Tool", who.tool)
+	// Karakter kontrol di nama client akan membuat semua permintaan ditolak
+	req.Header.Set("X-Zlftr-Agent", strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, who.agent))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("zlftr is not reachable at %s, start it or set ZLFTR_BASE_URL: %w", c.base, err)

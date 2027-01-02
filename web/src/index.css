@@ -183,6 +183,86 @@
     font-variant-numeric: tabular-nums;
     @apply font-semibold leading-none;
   }
+
+  /* Sorotan magnetis saat menyeret file video ke bingkai 9:16 */
+  .drop-magnetic {
+    transform: scale(1.015);
+    box-shadow:
+      0 0 0 4px hsl(var(--foreground) / 0.16),
+      0 18px 38px -14px rgb(0 0 0 / 0.36);
+    animation: drop-pulse 1.35s var(--ease) infinite;
+  }
+
+  /* Cincin SVG progres unggah */
+  .upload-ring-circle {
+    transition: stroke-dashoffset 200ms var(--ease);
+  }
+
+  /* Bilah progres metalik dengan kilau bergerak */
+  .metal-bar-fill {
+    background: linear-gradient(
+      90deg,
+      #b8b8b8 0%,
+      #ffffff 48%,
+      #c8c8c8 100%
+    );
+    background-size: 220% 100%;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85);
+    transition: width 180ms var(--ease);
+    animation: bar-sheen 1.6s linear infinite;
+  }
+
+  /* Denyut halus pada lampu juri tahap yang sedang berjalan */
+  .lamp-pulse {
+    animation: lamp-pulse 1.4s var(--ease) infinite;
+  }
+
+  /* Jalur penghubung antar lampu juri saat tahap berjalan */
+  .stage-track-busy {
+    background: linear-gradient(
+      90deg,
+      hsl(var(--border)) 0%,
+      hsl(var(--foreground) / 0.65) 50%,
+      hsl(var(--border)) 100%
+    );
+    background-size: 220% 100%;
+    animation: shimmer 1.4s linear infinite;
+  }
+}
+
+@keyframes drop-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 4px hsl(var(--foreground) / 0.14),
+      0 18px 38px -14px rgb(0 0 0 / 0.34);
+  }
+  50% {
+    box-shadow:
+      0 0 0 7px hsl(var(--foreground) / 0.24),
+      0 22px 44px -14px rgb(0 0 0 / 0.44);
+  }
+}
+
+@keyframes bar-sheen {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -20% 0;
+  }
+}
+
+@keyframes lamp-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 hsl(var(--foreground) / 0.28);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 0 5px hsl(var(--foreground) / 0.12);
+    filter: brightness(1.25);
+  }
 }
 
 @keyframes enter {

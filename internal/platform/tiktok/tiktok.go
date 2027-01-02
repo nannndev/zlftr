@@ -62,7 +62,8 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	q.Set("client_key", p.cfg.TikTokClientKey)
 	q.Set("redirect_uri", p.redirectURI())
 	q.Set("response_type", "code")
-	q.Set("scope", "user.info.basic,video.publish")
+	q.Set("scope", "user.info.basic,user.info.stats,video.list,video.publish")
+	q.Set("disable_auto_auth", "1") // selalu tampilkan halaman izin supaya akunnya terlihat
 	q.Set("state", state)
 	if v := p.codeVerifier(state); v != "" {
 		sum := sha256.Sum256([]byte(v))

@@ -23,12 +23,13 @@ type MetricsProvider interface {
 
 // ChannelProvider dipenuhi platform yang isi channel-nya bisa dibaca dengan izin login yang ada.
 type ChannelProvider interface {
-	FetchChannel(ctx context.Context, accessToken string) (Channel, error)
+	FetchChannel(ctx context.Context, accessToken, externalAccountID string) (Channel, error)
 }
 
 type Channel struct {
 	Subscribers *int64         `json:"subscribers,omitempty"` // nil kalau disembunyikan pemiliknya
-	Views       int64          `json:"views"`
+	Views       *int64         `json:"views,omitempty"`       // hanya ada di YouTube
+	Likes       *int64         `json:"likes,omitempty"`       // hanya ada di TikTok
 	VideoCount  int64          `json:"video_count"`
 	Videos      []ChannelVideo `json:"videos"`
 }
@@ -40,7 +41,7 @@ type ChannelVideo struct {
 	Thumbnail   string `json:"thumbnail"`
 	PublishedAt string `json:"published_at"`
 	Privacy     string `json:"privacy"`
-	Views       int64  `json:"views"`
+	Views       *int64 `json:"views,omitempty"` // nil kalau platform tidak memberikannya
 	Likes       int64  `json:"likes"`
 	Comments    int64  `json:"comments"`
 }

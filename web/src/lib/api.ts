@@ -33,6 +33,17 @@ export interface HealthInfo {
   providers: Record<string, boolean>;
 }
 
+export interface AgentActivity {
+  name: string;
+  tool: string;
+  busy: boolean;
+  last_seen: string;
+}
+
+export async function fetchAgents(): Promise<{ agents: AgentActivity[] }> {
+  return handleJSON(await fetch("/api/agents"));
+}
+
 export interface MediaAsset {
   id: string;
   original_filename: string;
@@ -163,7 +174,8 @@ export async function fetchAccounts(): Promise<{
 
 export interface Channel {
   subscribers?: number;
-  views: number;
+  views?: number;
+  likes?: number;
   video_count: number;
   videos: {
     id: string;
@@ -172,7 +184,7 @@ export interface Channel {
     thumbnail: string;
     published_at: string;
     privacy: string;
-    views: number;
+    views?: number;
     likes: number;
     comments: number;
   }[];

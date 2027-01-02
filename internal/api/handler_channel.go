@@ -12,9 +12,9 @@ import (
 // accountChannelHandler membaca langsung dari platform, tidak disimpan di SQLite.
 func accountChannelHandler(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var plat string
+		var plat, externalID string
 		var accessEnc []byte
-		err := d.DB.QueryRowContext(r.Context(), `SELECT platform, access_token_enc FROM accounts WHERE id = ?`, chi.URLParam(r, "id")).Scan(&plat, &accessEnc)
+		err := d.DB.QueryRowContext(r.Context(), `SELECT platform, external_account_id, access_token_enc FROM accounts WHERE id = ?`, chi.URLParam(r, "id")).Scan(&plat, &externalID, &accessEnc)
 		if errors.Is(err, sql.ErrNoRows) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "akun tidak ditemukan"})
 			return
@@ -34,7 +34,7 @@ func accountChannelHandler(d Deps) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "gagal dekripsi token"})
 			return
 		}
-		ch, err := reader.FetchChannel(r.Context(), token)
+		ch, err := reader.FetchChannel(r.Context(), token, externalID)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
