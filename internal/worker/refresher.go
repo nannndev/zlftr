@@ -2,19 +2,23 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/url"
+	"strings"
 
 	"github.com/username/zlftr/internal/api"
 )
 
-// refreshExpiringTokens memperbarui OAuth token akun aktif yang akan kadaluwarsa dalam 24 jam ke depan.
+// refreshExpiringTokens memperbarui OAuth token akun aktif yang hampir kadaluwarsa.
+// Token YouTube hanya berumur 1 jam dan TikTok 24 jam, jadi jaraknya lebih pendek daripada Instagram (60 hari).
 func (s *Scheduler) refreshExpiringTokens(ctx context.Context) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, platform, display_name, access_token_enc, refresh_token_enc
 		FROM accounts
 		WHERE status = 'active'
 		  AND token_expires_at IS NOT NULL
-		  AND datetime(token_expires_at) < datetime('now', '+24 hours')
+		  AND datetime(token_expires_at) < datetime('now', CASE platform WHEN 'instagram' THEN '+24 hours' ELSE '+20 minutes' END)
 	`)
 	if err != nil {
 		log.Printf("refresher query error: %v", err)
@@ -56,6 +60,9 @@ func (s *Scheduler) refreshExpiringTokens(ctx context.Context) {
 		bundle, err := provider.RefreshToken(ctx, curAccess, curRefresh)
 		if err != nil {
 			log.Printf("refresh token akun %s (%s) gagal: %v", acc.name, acc.platform, err)
+			if isTemporary(err) {
+				continue
+			}
 			_, _ = s.db.ExecContext(ctx, `UPDATE accounts SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, acc.id)
 			s.broker.Publish(api.Event{
 				Type:    "account.expired",
@@ -92,4 +99,10 @@ func (s *Scheduler) refreshExpiringTokens(ctx context.Context) {
 			})
 		}
 	}
+}
+
+// isTemporary: jaringan putus atau server platform bermasalah. Login akun masih sah, coba lagi di putaran berikutnya.
+func isTemporary(err error) bool {
+	var netErr *url.Error
+	return errors.As(err, &netErr) || strings.Contains(err.Error(), "HTTP 5")
 }

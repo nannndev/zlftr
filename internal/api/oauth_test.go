@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/username/zlftr/internal/api"
+	"github.com/username/zlftr/internal/config"
 	"github.com/username/zlftr/internal/crypto"
 	"github.com/username/zlftr/internal/db"
 	"github.com/username/zlftr/internal/platform"
@@ -20,7 +21,7 @@ type multiAccountProvider struct{ stubMetricsProvider }
 func (*multiAccountProvider) AuthURL(state string) (string, error) {
 	return "https://example.com/?state=" + state, nil
 }
-func (*multiAccountProvider) ExchangeCode(context.Context, string) ([]platform.TokenBundle, error) {
+func (*multiAccountProvider) ExchangeCode(context.Context, string, string) ([]platform.TokenBundle, error) {
 	return []platform.TokenBundle{
 		{ExternalAccountID: "ig1", DisplayName: "@satu", AccessToken: "t"},
 		{ExternalAccountID: "ig2", DisplayName: "@dua", AccessToken: "t"},
@@ -34,7 +35,8 @@ func TestOAuthCallbackStoresEveryAccount(t *testing.T) {
 	}
 	defer store.Close()
 	srv := httptest.NewServer(api.NewRouter(api.Deps{
-		DB: store, Broker: api.NewSSEBroker(), Cipher: crypto.NewDevCipher(),
+		Config: config.Config{BaseURL: "http://localhost:8080"},
+		DB:     store, Broker: api.NewSSEBroker(), Cipher: crypto.NewDevCipher(),
 		Providers: platform.NewRegistry(&multiAccountProvider{stubMetricsProvider{name: "instagram"}}),
 	}))
 	defer srv.Close()

@@ -67,14 +67,14 @@ func (s *Scheduler) Start(ctx context.Context) {
 
 	jobTicker := time.NewTicker(5 * time.Second)
 	cleanTicker := time.NewTicker(30 * time.Second)
-	refreshTicker := time.NewTicker(1 * time.Hour)
+	refreshTicker := time.NewTicker(time.Minute)
 	analyticsTicker := time.NewTicker(30 * time.Minute)
 	defer jobTicker.Stop()
 	defer cleanTicker.Stop()
 	defer refreshTicker.Stop()
 	defer analyticsTicker.Stop()
 
-	log.Println("worker scheduler berjalan (poll 5d, cleaner 30d, analytics 30m, token refresher 1j)")
+	log.Println("worker scheduler berjalan (poll 5d, cleaner 30d, analytics 30m, token refresher 1m)")
 
 	// Jalankan satu kali saat startup
 	s.tickTranscode(ctx)

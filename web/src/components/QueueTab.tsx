@@ -6,6 +6,7 @@ import {
   Dialog,
   Field,
   FieldInput,
+  FieldSelect,
   FieldTextarea,
   Notice,
   NoticeMessage,
@@ -17,10 +18,12 @@ import {
 import { PlatformIcon } from "@/components/PlatformIcon";
 import { Lights } from "@/components/Lights";
 import {
+  Account,
   JOB_STATUS_LABEL,
   JobLog,
   MEDIA_STATUS_LABEL,
   PLATFORM_LABEL,
+  PlatformName,
   Post,
   PublishJob,
   deletePost,
@@ -36,18 +39,29 @@ import { cn } from "@/lib/utils";
 interface QueueTabProps {
   loading: boolean;
   posts: Post[];
+  accounts: Account[];
   onRefresh: () => void;
   onCompose: () => void;
 }
 
 const needsAttention = (p: Post) => p.status === "failed" || p.status === "partial";
 
-export function QueueTab({ loading, posts, onRefresh, onCompose }: QueueTabProps) {
+export function QueueTab({ loading, posts: allPosts, accounts, onRefresh, onCompose }: QueueTabProps) {
+  const [platform, setPlatform] = useState<PlatformName | "all">("all");
+  const [accountId, setAccountId] = useState("");
   const [view, setView] = useState<"list" | "calendar">("list");
   const [notice, setNotice] = useState<NoticeMessage | null>(null);
   const [editing, setEditing] = useState<Post | null>(null);
   const [publishing, setPublishing] = useState<Post | null>(null);
   const [deleting, setDeleting] = useState<Post | null>(null);
+
+  const channels = accounts.filter((a) => a.platform === platform);
+  const account = channels.find((a) => a.id === accountId);
+  const posts = allPosts.filter(
+    (p) =>
+      platform === "all" ||
+      p.jobs.some((j) => (account ? j.account_id === account.id : j.platform === platform))
+  );
 
   // API mengurutkan jadwal terjauh dulu; untuk yang akan tayang, yang terdekat lebih berguna.
   const groups = [
@@ -73,6 +87,36 @@ export function QueueTab({ loading, posts, onRefresh, onCompose }: QueueTabProps
         />
       </PageHeader>
 
+      <div className="mb-6 flex flex-wrap items-center gap-3">
+        <Segmented
+          label="Platform"
+          value={platform}
+          onChange={setPlatform}
+          options={[
+            { value: "all", label: "Semua" },
+            ...(Object.keys(PLATFORM_LABEL) as PlatformName[]).map((value) => ({
+              value,
+              label: PLATFORM_LABEL[value],
+            })),
+          ]}
+        />
+        {channels.length > 1 && (
+          <FieldSelect
+            aria-label={`Akun ${PLATFORM_LABEL[channels[0].platform]}`}
+            className="w-auto max-w-full"
+            value={account?.id ?? ""}
+            onChange={(e) => setAccountId(e.target.value)}
+          >
+            <option value="">Semua akun</option>
+            {channels.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.display_name}
+              </option>
+            ))}
+          </FieldSelect>
+        )}
+      </div>
+
       {notice && <Notice className="mb-6" message={notice} onClose={() => setNotice(null)} />}
 
       {loading ? (
@@ -92,7 +136,11 @@ export function QueueTab({ loading, posts, onRefresh, onCompose }: QueueTabProps
         <CalendarGrid posts={posts} />
       ) : posts.length === 0 ? (
         <Panel className="flex flex-col items-center gap-4 px-6 py-16 text-center">
-          <p className="text-muted-foreground">Belum ada post di antrean.</p>
+          <p className="text-muted-foreground">
+            {platform === "all"
+              ? "Belum ada post di antrean."
+              : `Belum ada post untuk ${account?.display_name ?? PLATFORM_LABEL[platform]}.`}
+          </p>
           <ActionButton onClick={onCompose}>Buat post</ActionButton>
         </Panel>
       ) : (

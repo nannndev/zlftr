@@ -14,7 +14,6 @@ import {
   PLATFORM_LABEL,
   PlatformName,
   deleteAccount,
-  parseSQLiteDate,
   refreshAccount,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -34,7 +33,7 @@ const PLATFORMS: { key: PlatformName; note: string; env: [string, string] }[] = 
   },
   {
     key: "tiktok",
-    note: "Sebelum aplikasi lolos audit TikTok, video hanya bisa tayang untuk diri sendiri. Perlu R2 yang sudah diatur.",
+    note: "Sebelum aplikasi lolos audit TikTok, akunnya harus disetel privat dan video hanya bisa dilihat diri sendiri.",
     env: ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"],
   },
   {
@@ -124,11 +123,7 @@ export function AccountsTab({ loading, accounts, configured, onRefresh }: Accoun
                         >
                           {acc.status !== "active"
                             ? "Login sudah habis, hubungkan lagi"
-                            : acc.token_expires_at
-                              ? `Login berlaku sampai ${parseSQLiteDate(
-                                  acc.token_expires_at
-                                ).toLocaleDateString("id-ID", { dateStyle: "long" })}`
-                              : "Aktif"}
+                            : "Aktif, login diperpanjang otomatis"}
                         </p>
                       </div>
                       <div className="flex gap-1">

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { ChannelPanel } from "@/components/ChannelPanel";
 import { PlatformIcon } from "@/components/PlatformIcon";
+import { Account } from "@/lib/api";
 import {
   ActionButton,
   Notice,
@@ -213,7 +215,7 @@ function platformDisplayName(platform: string): string {
   return platform;
 }
 
-export function AnalyticsTab() {
+export function AnalyticsTab({ accounts }: { accounts: Account[] }) {
   const [platform, setPlatform] = useState<AnalyticsPlatform>("all");
   const [days, setDays] = useState<DateRangeDays>(30);
   const [chartMetric, setChartMetric] = useState<ChartMetric>("views");
@@ -279,6 +281,10 @@ export function AnalyticsTab() {
     }
   }
 
+  // Baru YouTube yang izinnya cukup untuk membaca isi channel
+  const channels = accounts.filter(
+    (acc) => acc.platform === "youtube" && (platform === "all" || platform === "youtube")
+  );
   const summary = data?.summary ?? EMPTY_SUMMARY;
   const daily = data?.daily ?? [];
   const topVideos = data?.top_videos ?? [];
@@ -346,6 +352,16 @@ export function AnalyticsTab() {
         }}
         options={PLATFORM_TABS}
       />
+
+      {channels.length > 0 && (
+        <section className="space-y-3 pb-4 pt-2">
+          <h2 className="text-base">Di channel</h2>
+          {channels.map((a) => (
+            <ChannelPanel key={a.id} account={a} />
+          ))}
+        </section>
+      )}
+      {channels.length > 0 && <h2 className="text-base">Dikirim lewat zlftr</h2>}
 
       {syncFeedback && <Notice message={syncFeedback} onClose={() => setSyncFeedback(null)} />}
 

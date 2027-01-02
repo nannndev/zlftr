@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -114,6 +115,31 @@ func (p *Processor) Normalize9x16(ctx context.Context, inputPath, outputPath str
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg re-encode gagal: %w (%s)", err, string(out))
+	}
+	return nil
+}
+
+// ExtractFrameJPEG mengekstrak 1 frame JPEG dari video pada posisi offsetSec (lebar 540px).
+func (p *Processor) ExtractFrameJPEG(ctx context.Context, inputPath, outputPath string, offsetSec float64) error {
+	if offsetSec < 0 {
+		offsetSec = 0
+	}
+	offsetArg := strconv.FormatFloat(offsetSec, 'f', 3, 64)
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-y",
+		"-ss", offsetArg,
+		"-i", inputPath,
+		"-frames:v", "1",
+		"-vf", "scale=540:-2",
+		"-q:v", "3",
+		outputPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg extract frame gagal: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	st, err := os.Stat(outputPath)
+	if err != nil || st.Size() == 0 {
+		return fmt.Errorf("ffmpeg tidak menghasilkan frame sampul pada detik %s", offsetArg)
 	}
 	return nil
 }

@@ -35,8 +35,18 @@ func NewRouter(d Deps) http.Handler {
 	r.Use(middleware.Recoverer)
 
 	oauthStates := newOAuthStateStore()
+	a := &auth{cfg: d.Config}
 
 	r.Route("/api", func(r chi.Router) {
+		r.Use(http.NewCrossOriginProtection().Handler)
+
+		r.Get("/session", a.session)
+		r.Post("/login", a.login)
+		r.Post("/logout", a.logout)
+		// Tanpa login: tautan dari connect_account bisa dibuka di browser mana pun, state sekali pakai yang menjaganya
+		r.Get("/oauth/{platform}/callback", oauthCallbackHandler(d, oauthStates))
+
+		r = r.With(a.require)
 		r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 			ffmpegOK := d.FFmpeg != nil && d.FFmpeg.IsAvailable()
 			r2OK := d.R2 != nil && d.R2.IsConfigured()
@@ -81,9 +91,9 @@ func NewRouter(d Deps) http.Handler {
 		// Accounts & OAuth 2.0
 		r.Get("/accounts", listAccountsHandler(d))
 		r.Delete("/accounts/{id}", deleteAccountHandler(d.DB, d.Broker))
+		r.Get("/accounts/{id}/channel", accountChannelHandler(d))
 		r.Post("/accounts/{id}/refresh", refreshAccountHandler(d))
 		r.Get("/oauth/{platform}/start", oauthStartHandler(d, oauthStates))
-		r.Get("/oauth/{platform}/callback", oauthCallbackHandler(d, oauthStates))
 	})
 
 	if d.Static != nil {

@@ -21,6 +21,30 @@ type MetricsProvider interface {
 	FetchVideoMetrics(ctx context.Context, accessToken, platformPostID string) (VideoMetrics, error)
 }
 
+// ChannelProvider dipenuhi platform yang isi channel-nya bisa dibaca dengan izin login yang ada.
+type ChannelProvider interface {
+	FetchChannel(ctx context.Context, accessToken string) (Channel, error)
+}
+
+type Channel struct {
+	Subscribers *int64         `json:"subscribers,omitempty"` // nil kalau disembunyikan pemiliknya
+	Views       int64          `json:"views"`
+	VideoCount  int64          `json:"video_count"`
+	Videos      []ChannelVideo `json:"videos"`
+}
+
+type ChannelVideo struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Thumbnail   string `json:"thumbnail"`
+	PublishedAt string `json:"published_at"`
+	Privacy     string `json:"privacy"`
+	Views       int64  `json:"views"`
+	Likes       int64  `json:"likes"`
+	Comments    int64  `json:"comments"`
+}
+
 // ComputeEngagementRate menghitung persentase engagement (likes+comments+shares+saves)/views*100.
 func ComputeEngagementRate(m VideoMetrics) float64 {
 	if m.Views <= 0 {
@@ -67,7 +91,8 @@ type Provider interface {
 	IsConfigured() bool
 	AuthURL(state string) (string, error)
 	// ExchangeCode mengembalikan semua akun yang diizinkan dalam satu login, minimal satu.
-	ExchangeCode(ctx context.Context, code string) ([]TokenBundle, error)
+	// state adalah nilai yang sama dengan yang diberikan ke AuthURL.
+	ExchangeCode(ctx context.Context, code, state string) ([]TokenBundle, error)
 	RefreshToken(ctx context.Context, currentAccessToken, currentRefreshToken string) (TokenBundle, error)
 	StartPublish(ctx context.Context, req PublishRequest) (PublishResult, error)
 	PollStatus(ctx context.Context, req PublishRequest, containerID string) (PublishResult, error)

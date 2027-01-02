@@ -25,7 +25,8 @@ import (
 func TestAgentFlow(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	cfg := config.Config{TmpDir: filepath.Join(tmp, "tmp"), MaxUploadMB: 5}
+	const token = "token-agent-yang-panjang"
+	cfg := config.Config{APIToken: token, TmpDir: filepath.Join(tmp, "tmp"), MaxUploadMB: 5}
 	store, err := db.OpenSQLite(filepath.Join(tmp, "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestAgentFlow(t *testing.T) {
 	defer srv.Close()
 
 	ct, st := mcp.NewInMemoryTransports()
-	if _, err := New(srv.URL).Connect(ctx, st, nil); err != nil {
+	if _, err := New(srv.URL, token).Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
@@ -76,6 +77,10 @@ func TestAgentFlow(t *testing.T) {
 		if _, text, isErr := call(name, args); !isErr || !strings.Contains(text, want) {
 			t.Fatalf("%s harus ditolak dengan %q, dapat: %s", name, want, text)
 		}
+	}
+
+	if _, err := (client{base: srv.URL}).call(ctx, "GET", "/api/health", nil); err == nil || !strings.Contains(err.Error(), "ZLFTR_API_TOKEN") {
+		t.Fatalf("tanpa token harus ditolak dengan petunjuk, dapat: %v", err)
 	}
 
 	file := filepath.Join(tmp, "clip.mp4")

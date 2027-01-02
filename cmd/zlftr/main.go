@@ -31,10 +31,17 @@ func main() {
 
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		// stdout milik protokol MCP; log bawaan sudah ke stderr.
-		if err := mcpserver.New(cfg.BaseURL).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+		if err := mcpserver.New(cfg.BaseURL, cfg.APIToken).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			log.Fatalf("mcp: %v", err)
 		}
 		return
+	}
+
+	if err := cfg.ValidateAuth(); err != nil {
+		log.Fatal(err)
+	}
+	if !cfg.AuthEnabled() {
+		log.Print("ZLFTR_PASSWORD belum diisi: zlftr hanya bisa dibuka dari komputer ini")
 	}
 
 	if err := os.MkdirAll(cfg.TmpDir, 0o755); err != nil {

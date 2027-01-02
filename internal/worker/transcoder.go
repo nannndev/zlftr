@@ -135,6 +135,37 @@ func (s *Scheduler) processMediaAsset(ctx context.Context, assetID, rawPath, ori
 		return
 	}
 
+	hasCover := false
+	var existingCovers int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM media_covers WHERE media_asset_id = ?`, assetID).Scan(&existingCovers)
+	if existingCovers > 0 {
+		hasCover = true
+	} else if s.ffmpeg != nil && s.ffmpeg.IsAvailable() {
+		coverPath := filepath.Join(s.cfg.TmpDir, assetID+"_cover.jpg")
+		offset := 0.2
+		if durationSec > 0 && durationSec < 0.2 {
+			offset = 0
+		}
+		extractErr := s.ffmpeg.ExtractFrameJPEG(ctx, readyPath, coverPath, offset)
+		if extractErr != nil && offset > 0 {
+			offset = 0
+			extractErr = s.ffmpeg.ExtractFrameJPEG(ctx, readyPath, coverPath, 0)
+		}
+		if extractErr == nil {
+			if _, dbErr := s.db.ExecContext(ctx, `
+				INSERT INTO media_covers (media_asset_id, local_cover_path, offset_sec, mime_type, updated_at)
+				VALUES (?, ?, ?, 'image/jpeg', CURRENT_TIMESTAMP)
+				ON CONFLICT(media_asset_id) DO NOTHING
+			`, assetID, coverPath, offset); dbErr == nil {
+				hasCover = true
+				s.broker.Publish(api.Event{
+					Type:    "media.cover_updated",
+					Payload: map[string]any{"id": assetID, "has_cover": true},
+				})
+			}
+		}
+	}
+
 	s.broker.Publish(api.Event{
 		Type: "media.ready",
 		Payload: map[string]any{
@@ -144,6 +175,7 @@ func (s *Scheduler) processMediaAsset(ctx context.Context, assetID, rawPath, ori
 			"height":        height,
 			"duration_sec":  durationSec,
 			"r2_public_url": r2URL,
+			"has_cover":     hasCover,
 		},
 	})
 }

@@ -26,7 +26,7 @@ func TestExchangeCodeReturnsEveryAccount(t *testing.T) {
 	graphBaseURL = srv.URL
 	t.Cleanup(func() { graphBaseURL = prev })
 
-	got, err := New(config.Config{MetaAppID: "a", MetaAppSecret: "b"}).ExchangeCode(context.Background(), "code")
+	got, err := New(config.Config{MetaAppID: "a", MetaAppSecret: "b"}).ExchangeCode(context.Background(), "code", "state")
 	if err != nil {
 		t.Fatal(err)
 	}

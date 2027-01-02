@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +15,8 @@ type Config struct {
 	DBPath           string
 	TmpDir           string
 	MasterKey        string
+	Password         string
+	APIToken         string
 	MaxUploadMB      int64
 	R2AccountID      string
 	R2AccessKeyID    string
@@ -47,6 +50,8 @@ func Load() Config {
 		DBPath:           envOr("ZLFTR_DB_PATH", "./data/zlftr.db"),
 		TmpDir:           envOr("ZLFTR_TMP_DIR", "./tmp/zlftr"),
 		MasterKey:        os.Getenv("ZLFTR_MASTER_KEY"),
+		Password:         os.Getenv("ZLFTR_PASSWORD"),
+		APIToken:         os.Getenv("ZLFTR_API_TOKEN"),
 		MaxUploadMB:      maxMB,
 		R2AccountID:      os.Getenv("R2_ACCOUNT_ID"),
 		R2AccessKeyID:    os.Getenv("R2_ACCESS_KEY_ID"),
@@ -63,6 +68,21 @@ func Load() Config {
 		TelegramChatID:   os.Getenv("TELEGRAM_CHAT_ID"),
 		WebhookURL:       os.Getenv("WEBHOOK_URL"),
 	}
+}
+
+func (c Config) AuthEnabled() bool {
+	return c.Password != "" || c.APIToken != ""
+}
+
+// ValidateAuth menolak rahasia yang terlalu pendek untuk ditaruh di internet.
+func (c Config) ValidateAuth() error {
+	if c.Password != "" && len(c.Password) < 10 {
+		return errors.New("ZLFTR_PASSWORD minimal 10 karakter")
+	}
+	if c.APIToken != "" && len(c.APIToken) < 32 {
+		return errors.New("ZLFTR_API_TOKEN minimal 32 karakter, buat dengan: openssl rand -hex 32")
+	}
+	return nil
 }
 
 func (c Config) IsR2Configured() bool {

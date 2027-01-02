@@ -259,7 +259,7 @@ func oauthCallbackHandler(d Deps, states *oauthStateStore) http.HandlerFunc {
 			return
 		}
 
-		bundles, err := provider.ExchangeCode(r.Context(), code)
+		bundles, err := provider.ExchangeCode(r.Context(), code, state)
 		if err != nil {
 			failRedirect(err.Error())
 			return

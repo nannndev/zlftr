@@ -33,8 +33,9 @@ const CHAPTERS: { title: string; body: React.ReactNode }[] = [
           <code className={code}>{"{ZLFTR_BASE_URL}"}/api/oauth/youtube/callback</code>
         </p>
         <p>
-          YouTube paling mudah untuk memulai. Instagram dan TikTok mengambil video lewat tautan, jadi
-          keduanya butuh Cloudflare R2.
+          YouTube paling mudah untuk memulai. Di TikTok, pilih platform Desktop kalau zlftr dibuka
+          lewat localhost, atau Web kalau memakai HTTPS. Instagram mengambil video lewat tautan, jadi
+          butuh Cloudflare R2.
         </p>
       </>
     ),
@@ -108,14 +109,35 @@ const CHAPTERS: { title: string; body: React.ReactNode }[] = [
     ),
   },
   {
+    title: "Membuka zlftr dari perangkat lain",
+    body: (
+      <>
+        <p>
+          Tanpa password, zlftr hanya bisa dibuka dari komputer tempat servernya berjalan. Isi{" "}
+          <code className={code}>ZLFTR_PASSWORD</code> di file .env, minimal 10 karakter, lalu mulai
+          ulang zlftr.
+        </p>
+        <p>
+          Pakai alamat HTTPS kalau zlftr ditaruh di internet. Mengganti password mengeluarkan semua
+          perangkat yang sedang masuk.
+        </p>
+      </>
+    ),
+  },
+  {
     title: "Memakai zlftr dari AI agent",
     body: (
       <>
         <p>Agent seperti Claude Code bisa mengunggah, menjadwalkan, dan memantau post lewat MCP:</p>
         <p>
           <code className={code}>
-            claude mcp add zlftr -e ZLFTR_BASE_URL={window.location.origin} -- /path/ke/zlftr mcp
+            claude mcp add zlftr -e ZLFTR_BASE_URL={window.location.origin} -e
+            ZLFTR_API_TOKEN=token-anda -- /path/ke/zlftr mcp
           </code>
+        </p>
+        <p>
+          Isi token yang sama di <code className={code}>ZLFTR_API_TOKEN</code> pada .env server. Kalau
+          server belum memakai password maupun token, bagian token boleh dihapus.
         </p>
       </>
     ),

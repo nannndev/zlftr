@@ -38,7 +38,7 @@ flowchart TB
 
     DB <--> PW
     PW -->|"2-Step Container + Polling"| IG["Instagram Graph API"]
-    PW -->|"PULL_FROM_URL + Polling"| TT["TikTok Content Posting API"]
+    PW -->|"FILE_UPLOAD + Polling"| TT["TikTok Content Posting API"]
     PW -->|"Resumable Stream Upload"| YT["YouTube Data API v3"]
 
     R2 -.->|"Pull Video"| IG
@@ -214,7 +214,7 @@ flowchart LR
     C --> D
     D --> E["5. Fan-out Publish Jobs (SQLite)"]
     E --> F1["Instagram: Create Container -> Poll -> Publish"]
-    E --> F2["TikTok: PULL_FROM_URL -> Poll Status"]
+    E --> F2["TikTok: FILE_UPLOAD -> Poll Status"]
     E --> F3["YouTube: Resumable Stream Upload"]
     F1 --> G{"Semua Job Selesai?"}
     F2 --> G
@@ -229,7 +229,7 @@ flowchart LR
 | Platform | Mekanisme Upload | Penanganan Khusus & Guardrail | 
 | ----- | ----- | ----- | 
 | **Instagram Reels** | `POST /{ig-user-id}/media` (`media_type=REELS`, `video_url` dari R2) → polling `GET /{creation_id}?fields=status_code` → `POST /{ig-user-id}/media_publish` | Wajib akun Professional (Business/Creator). Simpan `creation_id` ke `platform_container_id` agar retry tidak membuat container ganda. | 
-| **TikTok** | `POST /v2/post/publish/video/init/` dengan `source_info.source = "PULL_FROM_URL"` → polling `/v2/post/publish/status/fetch/` | Sebelum aplikasi lolos audit TikTok, default privacy diatur ke `SELF_ONLY` via `platform_options_json` agar upload tidak ditolak API. | 
+| **TikTok** | `POST /v2/post/publish/video/init/` dengan `source_info.source = "FILE_UPLOAD"`, `PUT` file per potongan → polling `/v2/post/publish/status/fetch/` | Sebelum aplikasi lolos audit TikTok, default privacy diatur ke `SELF_ONLY` via `platform_options_json` agar upload tidak ditolak API. | 
 | **YouTube Shorts** | Resumable upload langsung dari `local_ready_path` menggunakan Google Go SDK (`youtube/v3`) | Pastikan OAuth Consent Screen sudah berstatus **Production** (bukan Testing) agar refresh token tidak mati setiap 7 hari. Pantau estimasi kuota (default 10.000 unit/hari). | 
 
 ### Strategi Auto-Cleanup Storage
@@ -249,6 +249,7 @@ flowchart LR
 | `POST` | `/api/jobs/:id/retry` | Mengulang job yang gagal secara manual tanpa mengulang platform yang sudah sukses. | 
 | `GET` | `/api/events` | Stream SSE untuk update progress transcoding, polling IG/TikTok, dan status publish secara real-time. | 
 | `GET` | `/api/accounts` | Menampilkan daftar akun IG, TikTok, dan YouTube yang terhubung beserta masa aktif token. | 
+| `GET` | `/api/accounts/:id/channel` | Angka channel dan 50 video terbaru langsung dari platform (baru YouTube). |
 | `GET` | `/api/oauth/:platform/start` | Memulai alur OAuth 2.0 (menghasilkan state CSRF + redirect URL). | 
 | `GET` | `/api/oauth/:platform/callback` | Menukar authorization code menjadi token, mengenkripsi dengan AES-256-GCM, lalu menyimpan ke SQLite. | 
 
@@ -256,13 +257,15 @@ flowchart LR
 
 * **Enkripsi Token At-Rest**: `access_token` dan `refresh_token` tidak pernah disimpan plaintext di SQLite. Semua token dienkripsi dengan **AES-256-GCM** menggunakan 32-byte `ZLFTR_MASTER_KEY` dari environment variable.
 
+* **Login & Token API** (`internal/api/auth.go`): Semua endpoint `/api` butuh cookie sesi (dari `POST /api/login`) atau `Authorization: Bearer <ZLFTR_API_TOKEN>`, kecuali `/api/session`, `/api/login`, `/api/logout`, dan callback OAuth yang dijaga `state` sekali pakai. Sesi berupa HMAC tanpa tabel. Kalau password dan token kosong, hanya permintaan dari `localhost` yang dilayani. Permintaan tulis dari situs lain ditolak oleh `http.CrossOriginProtection`.
+
 * **Proteksi Resource FFmpeg**: Worker transcoding dibatasi dengan buffered channel semaphore kapasitas `1` (`sem := make(chan struct{}, 1)`) serta flag `-threads 1 -preset veryfast` agar CPU dan RAM VPS tidak melonjak saat re-encode video beresolusi tinggi.
 
 * **SQLite Write Safety**: Gunakan `SetMaxOpenConns(1)` pada koneksi writer SQLite (atau pisahkan pool read-only dan single-writer) supaya tidak ada konflik lock antar goroutine.
 
 * **Idempotency & Crash Recovery**: Saat `zlftr` restart, query recovery otomatis mereset job yang statusnya `processing` namun `locked_at` sudah lebih tua dari 15 menit kembali ke `pending` (atau `polling` jika `platform_container_id` sudah terisi) agar video tidak pernah tayang ganda.
 
-* **OAuth Auto-Refresher**: Goroutine cron berjalan tiap 1 jam untuk mengecek akun dengan `token_expires_at < NOW() + 24 hours` dan memperbarui token sebelum kadaluwarsa.
+* **OAuth Auto-Refresher**: Goroutine berjalan tiap menit dan memperbarui token yang hampir habis (Instagram 24 jam sebelumnya, YouTube dan TikTok 20 menit sebelumnya). Gangguan jaringan tidak mengubah status akun.
 
 ## 8. Konfigurasi Environment (`.env.example`)
 
@@ -273,6 +276,8 @@ flowchart LR
 | `ZLFTR_DB_PATH` | Lokasi file SQLite (misal `./data/zlftr.db`). | 
 | `ZLFTR_TMP_DIR` | Direktori sementara upload & output FFmpeg (misal `/tmp/zlftr`). | 
 | `ZLFTR_MASTER_KEY` | Kunci 32-byte base64 untuk enkripsi AES-256-GCM token OAuth. | 
+| `ZLFTR_PASSWORD` | Password dashboard, minimal 10 karakter. Kosong berarti hanya bisa dibuka dari `localhost`. |
+| `ZLFTR_API_TOKEN` | Token Bearer untuk MCP dan skrip, minimal 32 karakter. |
 | `R2_ACCOUNT_ID` | Cloudflare Account ID. | 
 | `R2_ACCESS_KEY_ID` | Access Key R2. | 
 | `R2_SECRET_ACCESS_KEY` | Secret Key R2. | 

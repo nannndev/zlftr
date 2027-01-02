@@ -3,11 +3,15 @@ package tiktok
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -15,7 +19,10 @@ import (
 	"github.com/username/zlftr/internal/platform"
 )
 
-const apiBaseURL = "https://open.tiktokapis.com/v2"
+var apiBaseURL = "https://open.tiktokapis.com/v2"
+
+// TikTok menerima potongan 5-64 MB, dan potongan terakhir sampai 128 MB.
+const maxChunk = 64_000_000
 
 type Provider struct {
 	cfg        config.Config
@@ -25,7 +32,7 @@ type Provider struct {
 func New(cfg config.Config) *Provider {
 	return &Provider{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: &http.Client{Timeout: 10 * time.Minute},
 	}
 }
 
@@ -36,6 +43,17 @@ func (p *Provider) redirectURI() string {
 	return p.cfg.BaseURL + "/api/oauth/tiktok/callback"
 }
 
+// codeVerifier mengembalikan rahasia PKCE untuk satu login. Hanya aplikasi Desktop TikTok yang boleh
+// memakai localhost, dan hanya jenis itu yang memakai PKCE. state acak dan sekali pakai, jadi hasilnya juga.
+func (p *Provider) codeVerifier(state string) string {
+	if strings.HasPrefix(p.cfg.BaseURL, "https://") {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(p.cfg.TikTokSecret))
+	mac.Write([]byte(state))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (p *Provider) AuthURL(state string) (string, error) {
 	if !p.IsConfigured() {
 		return "", fmt.Errorf("TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET belum dikonfigurasi")
@@ -44,12 +62,17 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	q.Set("client_key", p.cfg.TikTokClientKey)
 	q.Set("redirect_uri", p.redirectURI())
 	q.Set("response_type", "code")
-	q.Set("scope", "user.info.basic,video.publish,video.upload")
+	q.Set("scope", "user.info.basic,video.publish")
 	q.Set("state", state)
+	if v := p.codeVerifier(state); v != "" {
+		sum := sha256.Sum256([]byte(v))
+		q.Set("code_challenge", hex.EncodeToString(sum[:])) // TikTok memakai hex, bukan base64url
+		q.Set("code_challenge_method", "S256")
+	}
 	return "https://www.tiktok.com/v2/auth/authorize/?" + q.Encode(), nil
 }
 
-func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.TokenBundle, error) {
+func (p *Provider) ExchangeCode(ctx context.Context, code, state string) ([]platform.TokenBundle, error) {
 	if !p.IsConfigured() {
 		return nil, fmt.Errorf("TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET belum dikonfigurasi")
 	}
@@ -60,6 +83,9 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.To
 	form.Set("code", code)
 	form.Set("grant_type", "authorization_code")
 	form.Set("redirect_uri", p.redirectURI())
+	if v := p.codeVerifier(state); v != "" {
+		form.Set("code_verifier", v)
+	}
 
 	var tokResp struct {
 		OpenID       string `json:"open_id"`
@@ -83,21 +109,18 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.To
 	}
 
 	displayName := tokResp.OpenID
-	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/user/info/?fields=open_id,display_name,username", nil)
+	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/user/info/?fields=open_id,display_name", nil)
 	if err == nil {
 		userReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
 		var userResp struct {
 			Data struct {
 				User struct {
 					DisplayName string `json:"display_name"`
-					Username    string `json:"username"`
 				} `json:"user"`
 			} `json:"data"`
 		}
 		if err := p.doJSON(userReq, &userResp); err == nil {
-			if userResp.Data.User.Username != "" {
-				displayName = "@" + userResp.Data.User.Username
-			} else if userResp.Data.User.DisplayName != "" {
+			if userResp.Data.User.DisplayName != "" {
 				displayName = userResp.Data.User.DisplayName
 			}
 		}
@@ -161,11 +184,23 @@ func (p *Provider) RefreshToken(ctx context.Context, _, currentRefreshToken stri
 	}, nil
 }
 
-// StartPublish memicu TikTok PULL_FROM_URL dengan default privacy SELF_ONLY sesuai guardrail audit.
+// StartPublish mengunggah file lokal ke TikTok (FILE_UPLOAD) dengan default privacy SELF_ONLY sesuai guardrail audit.
 func (p *Provider) StartPublish(ctx context.Context, req platform.PublishRequest) (platform.PublishResult, error) {
-	if req.VideoURL == "" {
-		return platform.PublishResult{}, fmt.Errorf("TikTok PULL_FROM_URL membutuhkan R2 public video URL")
+	f, err := os.Open(req.LocalPath)
+	if err != nil {
+		return platform.PublishResult{}, fmt.Errorf("buka file lokal TikTok: %w", err)
 	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return platform.PublishResult{}, err
+	}
+	size := stat.Size()
+	chunkSize := min(size, maxChunk)
+	if chunkSize == 0 {
+		return platform.PublishResult{}, fmt.Errorf("file video kosong")
+	}
+	chunks := size / chunkSize // sisa pembagian ikut potongan terakhir
 
 	var opts struct {
 		PrivacyLevel   string `json:"privacy_level"`
@@ -190,10 +225,15 @@ func (p *Provider) StartPublish(ctx context.Context, req platform.PublishRequest
 			"disable_duet":    opts.DisableDuet,
 			"disable_comment": opts.DisableComment,
 			"disable_stitch":  opts.DisableStitch,
+			// Wajib dikirim; zlftr belum punya pilihan untuk konten berbayar
+			"brand_content_toggle": false,
+			"brand_organic_toggle": false,
 		},
 		"source_info": map[string]any{
-			"source":    "PULL_FROM_URL",
-			"video_url": req.VideoURL,
+			"source":            "FILE_UPLOAD",
+			"video_size":        size,
+			"chunk_size":        chunkSize,
+			"total_chunk_count": chunks,
 		},
 	}
 
@@ -208,6 +248,7 @@ func (p *Provider) StartPublish(ctx context.Context, req platform.PublishRequest
 	var resp struct {
 		Data struct {
 			PublishID string `json:"publish_id"`
+			UploadURL string `json:"upload_url"`
 		} `json:"data"`
 		Error struct {
 			Code    string `json:"code"`
@@ -220,14 +261,23 @@ func (p *Provider) StartPublish(ctx context.Context, req platform.PublishRequest
 	if resp.Error.Code != "" && resp.Error.Code != "ok" {
 		return platform.PublishResult{}, fmt.Errorf("tiktok init error %s: %s", resp.Error.Code, resp.Error.Message)
 	}
-	if resp.Data.PublishID == "" {
-		return platform.PublishResult{}, fmt.Errorf("response TikTok tidak berisi publish_id")
+	if resp.Data.PublishID == "" || resp.Data.UploadURL == "" {
+		return platform.PublishResult{}, fmt.Errorf("response TikTok tidak berisi publish_id dan upload_url")
+	}
+	for i := range chunks {
+		first, last := i*chunkSize, (i+1)*chunkSize-1
+		if i == chunks-1 {
+			last = size - 1
+		}
+		if err := p.putChunk(ctx, resp.Data.UploadURL, io.NewSectionReader(f, first, last-first+1), first, last, size); err != nil {
+			return platform.PublishResult{}, fmt.Errorf("upload ke TikTok gagal di potongan %d dari %d: %w", i+1, chunks, err)
+		}
 	}
 
 	return platform.PublishResult{
 		ContainerID:   resp.Data.PublishID,
 		PendingPoll:   true,
-		StatusMessage: fmt.Sprintf("TikTok PULL_FROM_URL dimulai (privacy: %s)", opts.PrivacyLevel),
+		StatusMessage: fmt.Sprintf("Video terkirim ke TikTok, menunggu diproses (privacy: %s)", opts.PrivacyLevel),
 	}, nil
 }
 
@@ -242,9 +292,9 @@ func (p *Provider) PollStatus(ctx context.Context, req platform.PublishRequest, 
 
 	var resp struct {
 		Data struct {
-			Status           string `json:"status"`
-			FailReason       string `json:"fail_reason"`
-			PubliclyPostID   []int64 `json:"publicaly_available_post_id"`
+			Status         string  `json:"status"`
+			FailReason     string  `json:"fail_reason"`
+			PubliclyPostID []int64 `json:"publicaly_available_post_id"`
 		} `json:"data"`
 		Error struct {
 			Code    string `json:"code"`
@@ -279,6 +329,26 @@ func (p *Provider) PollStatus(ctx context.Context, req platform.PublishRequest, 
 			StatusMessage: fmt.Sprintf("TikTok status: %s", resp.Data.Status),
 		}, nil
 	}
+}
+
+func (p *Provider) putChunk(ctx context.Context, uploadURL string, body io.Reader, first, last, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, body)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = last - first + 1
+	req.Header.Set("Content-Type", "video/mp4")
+	req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
 }
 
 func (p *Provider) doJSON(req *http.Request, out any) error {

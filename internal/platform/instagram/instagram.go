@@ -48,7 +48,7 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	return "https://www.facebook.com/v21.0/dialog/oauth?" + q.Encode(), nil
 }
 
-func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.TokenBundle, error) {
+func (p *Provider) ExchangeCode(ctx context.Context, code, _ string) ([]platform.TokenBundle, error) {
 	if !p.IsConfigured() {
 		return nil, fmt.Errorf("META_APP_ID / META_APP_SECRET belum dikonfigurasi")
 	}

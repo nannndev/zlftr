@@ -2,10 +2,13 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/username/zlftr/internal/api"
 	"github.com/username/zlftr/internal/config"
@@ -22,6 +25,8 @@ type mockProvider struct {
 	pollCalls  int
 	startCalls int
 	pollErr    error
+	refreshErr error
+	refreshes  int
 }
 
 func (m *mockProvider) Name() string       { return m.name }
@@ -29,11 +34,12 @@ func (m *mockProvider) IsConfigured() bool { return true }
 func (m *mockProvider) AuthURL(string) (string, error) {
 	return "https://example.com/auth", nil
 }
-func (m *mockProvider) ExchangeCode(context.Context, string) ([]platform.TokenBundle, error) {
+func (m *mockProvider) ExchangeCode(context.Context, string, string) ([]platform.TokenBundle, error) {
 	return nil, nil
 }
 func (m *mockProvider) RefreshToken(context.Context, string, string) (platform.TokenBundle, error) {
-	return platform.TokenBundle{}, nil
+	m.refreshes++
+	return platform.TokenBundle{AccessToken: "baru", ExpiresAt: time.Now().Add(time.Hour)}, m.refreshErr
 }
 func (m *mockProvider) StartPublish(context.Context, platform.PublishRequest) (platform.PublishResult, error) {
 	m.startCalls++
@@ -223,6 +229,49 @@ func TestRejectedJobRestartsAndKeepsFileSevenDays(t *testing.T) {
 		_, statErr := os.Stat(file)
 		if mediaStatus != tc.want || os.IsNotExist(statErr) != (tc.want == "cleaned") {
 			t.Fatalf("gagal %s: media=%q stat=%v, harap %s", tc.age, mediaStatus, statErr, tc.want)
+		}
+	}
+}
+
+func TestRefreshKeepsAccountWhenNetworkIsDown(t *testing.T) {
+	store, err := db.OpenSQLite(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cipher := crypto.NewDevCipher()
+	tok, _ := cipher.Encrypt("lama")
+	if _, err := store.Exec(`INSERT INTO accounts (id, platform, external_account_id, display_name, access_token_enc, status, token_expires_at)
+		VALUES ('a', 'youtube', 'UC', 'Kanal', ?, 'active', datetime('now', '+50 minutes'))`, tok); err != nil {
+		t.Fatal(err)
+	}
+	mock := &mockProvider{name: "youtube"}
+	sched := NewScheduler(config.Config{}, store, media.NewProcessor(), storage.NewR2Client(config.Config{}), cipher,
+		api.NewSSEBroker(), platform.NewRegistry(mock), notify.NewNotifier(config.Config{}))
+
+	for _, tc := range []struct {
+		name, expires string
+		err           error
+		refreshes     int
+		status        string
+	}{
+		{"masih lama", "+50 minutes", nil, 0, "active"},
+		{"internet putus", "-1 hour", fmt.Errorf("refresh: %w", &url.Error{Op: "Post", URL: "x", Err: errors.New("no route")}), 1, "active"},
+		{"server platform rusak", "-1 hour", errors.New("refresh: HTTP 503: x"), 2, "active"},
+		{"hampir habis", "+10 minutes", nil, 3, "active"},
+		{"izin dicabut", "+10 minutes", errors.New("HTTP 400: invalid_grant"), 4, "expired"},
+	} {
+		mock.refreshErr = tc.err
+		if _, err := store.Exec(`UPDATE accounts SET token_expires_at = datetime('now', ?)`, tc.expires); err != nil {
+			t.Fatal(err)
+		}
+		sched.refreshExpiringTokens(context.Background())
+		var status string
+		if err := store.QueryRow(`SELECT status FROM accounts`).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if mock.refreshes != tc.refreshes || status != tc.status {
+			t.Fatalf("%s: refresh = %d, status = %s", tc.name, mock.refreshes, status)
 		}
 	}
 }

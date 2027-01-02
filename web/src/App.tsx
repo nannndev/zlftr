@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BarChart3, BookOpen, Film, Layers, Link2, Plus } from "lucide-react";
+import { BarChart3, BookOpen, Film, Layers, Link2, LogOut, Plus } from "lucide-react";
 import { Notice, NoticeMessage } from "@/components/ui/primitives";
 import { ComposerTab } from "@/components/ComposerTab";
 import { VideosTab } from "@/components/VideosTab";
@@ -45,7 +45,7 @@ function introSeen(): boolean {
   }
 }
 
-export default function App() {
+export default function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   const [tab, setTabState] = useState<TabKey>(
     () =>
       TABS.find((t) => t === new URLSearchParams(window.location.search).get("tab")) ??
@@ -277,6 +277,20 @@ export default function App() {
           <span className="sr-only md:not-sr-only">Panduan</span>
         </button>
         <ThemeToggle />
+        {onLogout && (
+          <button
+            type="button"
+            onClick={() =>
+              onLogout().catch(() =>
+                setBanner({ kind: "err", text: "Belum bisa keluar, server tidak terjangkau. Coba lagi." })
+              )
+            }
+            className="-ml-2 mr-3 flex items-center gap-3 rounded-md p-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground md:mx-0 md:mt-1 md:px-3"
+          >
+            <LogOut className="h-5 w-5 md:h-4 md:w-4" />
+            <span className="sr-only md:not-sr-only">Keluar</span>
+          </button>
+        )}
 
         <ul className="flex gap-3 md:mt-auto md:flex-col md:gap-2 md:px-3">
           {(health ? system : system.slice(0, 1)).map((item) => (
@@ -333,10 +347,16 @@ export default function App() {
             )}
 
             {tab === "queue" && (
-              <QueueTab loading={loading} posts={posts} onRefresh={refreshPosts} onCompose={() => setTab("composer")} />
+              <QueueTab
+                loading={loading}
+                posts={posts}
+                accounts={accounts}
+                onRefresh={refreshPosts}
+                onCompose={() => setTab("composer")}
+              />
             )}
 
-            {tab === "analytics" && <AnalyticsTab />}
+            {tab === "analytics" && <AnalyticsTab accounts={accounts} />}
 
             {tab === "accounts" && (
               <AccountsTab

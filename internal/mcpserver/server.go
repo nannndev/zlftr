@@ -100,11 +100,11 @@ type analyticsArgs struct {
 	Days     int    `json:"days,omitempty" jsonschema:"window in days, 1-365, default 30"`
 }
 
-type client struct{ base string }
+type client struct{ base, token string }
 
 // New membuat MCP server yang meneruskan tool call ke daemon zlftr di baseURL.
-func New(baseURL string) *mcp.Server {
-	c := client{base: baseURL}
+func New(baseURL, token string) *mcp.Server {
+	c := client{base: baseURL, token: token}
 	s := mcp.NewServer(&mcp.Implementation{Name: "zlftr", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: instructions})
 
 	yes, no := true, false
@@ -296,6 +296,9 @@ func (c client) do(ctx context.Context, method, path, contentType string, body i
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("zlftr is not reachable at %s, start it or set ZLFTR_BASE_URL: %w", c.base, err)
@@ -304,6 +307,9 @@ func (c client) do(ctx context.Context, method, path, contentType string, body i
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, errors.New("zlftr refused the API token, set ZLFTR_API_TOKEN for this MCP server to the same value as on the daemon")
 	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s: %s", resp.Status, bytes.TrimSpace(raw))

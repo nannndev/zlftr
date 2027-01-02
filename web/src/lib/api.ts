@@ -42,9 +42,25 @@ export interface MediaAsset {
   duration_sec?: number;
   file_size_bytes?: number;
   r2_public_url?: string;
+  has_cover?: boolean;
   error_message?: string;
   created_at?: string;
   cleaned_at?: string;
+}
+
+export interface UploadProgressDetail {
+  loaded: number;
+  total: number;
+  bytesPerSec: number;
+  etaSec: number;
+}
+
+export interface CaptionPreset {
+  id: string;
+  name: string;
+  caption: string;
+  hashtags: string;
+  created_at: string;
 }
 
 export interface MediaLibraryItem extends MediaAsset {
@@ -99,12 +115,39 @@ export interface JobLog {
   created_at: string;
 }
 
+/** Dikirim ke window saat server menolak sesi, supaya layar login muncul. */
+export const LOGGED_OUT = "zlftr:logged-out";
+
 async function handleJSON<T>(res: Response): Promise<T> {
+  if (res.status === 401) window.dispatchEvent(new Event(LOGGED_OUT));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
   }
   return data as T;
+}
+
+export interface SessionInfo {
+  state: "ok" | "login" | "setup";
+  can_logout: boolean;
+}
+
+export async function fetchSession(): Promise<SessionInfo> {
+  return handleJSON(await fetch("/api/session"));
+}
+
+export async function login(password: string): Promise<void> {
+  await handleJSON(
+    await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    })
+  );
+}
+
+export async function logout(): Promise<void> {
+  await handleJSON(await fetch("/api/logout", { method: "POST" }));
 }
 
 export async function fetchHealth(): Promise<HealthInfo> {
@@ -116,6 +159,27 @@ export async function fetchAccounts(): Promise<{
   configured: Record<string, boolean>;
 }> {
   return handleJSON(await fetch("/api/accounts"));
+}
+
+export interface Channel {
+  subscribers?: number;
+  views: number;
+  video_count: number;
+  videos: {
+    id: string;
+    title: string;
+    url: string;
+    thumbnail: string;
+    published_at: string;
+    privacy: string;
+    views: number;
+    likes: number;
+    comments: number;
+  }[];
+}
+
+export async function fetchChannel(accountId: string): Promise<Channel> {
+  return handleJSON(await fetch(`/api/accounts/${accountId}/channel`));
 }
 
 export async function deleteAccount(id: string): Promise<void> {
@@ -137,6 +201,7 @@ export async function createPost(payload: {
   hashtags: string;
   scheduled_at: string;
   targets: { account_id: string; options?: Record<string, unknown> }[];
+  is_draft?: boolean;
 }): Promise<{ id: string; status: string; job_ids: string[] }> {
   return handleJSON(
     await fetch("/api/posts", {
@@ -158,6 +223,7 @@ export async function updatePost(
     caption?: string;
     hashtags?: string;
     scheduled_at?: string;
+    status?: "draft" | "scheduled";
   }
 ): Promise<{ id: string; status: string }> {
   return handleJSON(
@@ -174,7 +240,7 @@ export async function deployPost(
   payload?: {
     targets?: { account_id: string; options?: Record<string, unknown> }[];
   }
-): Promise<{ id: string; status: string }> {
+): Promise<{ id: string; status: string; deployed_jobs?: number }> {
   return handleJSON(
     await fetch(`/api/posts/${id}/deploy`, {
       method: "POST",
@@ -184,12 +250,52 @@ export async function deployPost(
   );
 }
 
+export async function duplicatePost(
+  id: string
+): Promise<{ id: string; status: string }> {
+  return handleJSON(
+    await fetch(`/api/posts/${id}/duplicate`, { method: "POST" })
+  );
+}
+
 export async function retryJob(id: string): Promise<void> {
   await handleJSON(await fetch(`/api/jobs/${id}/retry`, { method: "POST" }));
 }
 
+export async function retryAllFailedJobs(): Promise<{ retried: number }> {
+  return handleJSON(
+    await fetch("/api/jobs/retry-failed", { method: "POST" })
+  );
+}
+
 export async function fetchJobLogs(id: string): Promise<{ logs: JobLog[] }> {
   return handleJSON(await fetch(`/api/jobs/${id}/logs`));
+}
+
+export async function fetchPresets(): Promise<{ presets: CaptionPreset[] }> {
+  return handleJSON(await fetch("/api/presets"));
+}
+
+export async function createPreset(payload: {
+  name: string;
+  caption: string;
+  hashtags: string;
+}): Promise<CaptionPreset> {
+  return handleJSON(
+    await fetch("/api/presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+}
+
+export async function deletePreset(id: string): Promise<void> {
+  await handleJSON(await fetch(`/api/presets/${id}`, { method: "DELETE" }));
+}
+
+export function getAnalyticsExportUrl(platform: string, days: number): string {
+  return `/api/analytics/export.csv?platform=${encodeURIComponent(platform)}&days=${days}`;
 }
 
 export async function fetchMediaLibrary(params?: {
@@ -226,19 +332,106 @@ export async function retranscodeMedia(
   );
 }
 
+export async function uploadMediaCoverFile(
+  id: string,
+  file: File
+): Promise<{ id: string; has_cover: boolean; cover_url: string }> {
+  const form = new FormData();
+  form.append("cover", file);
+  return handleJSON(
+    await fetch(`/api/media/${id}/cover`, {
+      method: "POST",
+      body: form,
+    })
+  );
+}
+
+export async function captureMediaCoverFrame(
+  id: string,
+  offset_sec: number
+): Promise<{ id: string; has_cover: boolean; cover_url: string }> {
+  return handleJSON(
+    await fetch(`/api/media/${id}/cover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ offset_sec }),
+    })
+  );
+}
+
+export async function deleteMediaCover(id: string): Promise<void> {
+  await handleJSON(
+    await fetch(`/api/media/${id}/cover`, { method: "DELETE" })
+  );
+}
+
 export function uploadMediaWithProgress(
   file: File,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number, detail?: UploadProgressDetail) => void,
+  options?: { signal?: AbortSignal }
 ): Promise<MediaAsset> {
   return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new DOMException("Unggahan dibatalkan", "AbortError"));
+      return;
+    }
+
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/media/upload");
+
+    const startedAt = performance.now();
+    let lastTime = startedAt;
+    let lastLoaded = 0;
+    let rollingRate = 0;
+
+    const onAbortSignal = () => {
+      xhr.abort();
+    };
+    options?.signal?.addEventListener("abort", onAbortSignal, { once: true });
+
+    const cleanup = () => {
+      options?.signal?.removeEventListener("abort", onAbortSignal);
+    };
+
     xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable) {
-        onProgress(Math.round((evt.loaded / evt.total) * 100));
+      if (evt.lengthComputable && evt.total > 0) {
+        const now = performance.now();
+        const dtSec = (now - lastTime) / 1000;
+        const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+
+        if (dtSec >= 0.12) {
+          const instantRate = Math.max(0, (evt.loaded - lastLoaded) / dtSec);
+          rollingRate =
+            rollingRate > 0
+              ? rollingRate * 0.65 + instantRate * 0.35
+              : instantRate;
+          lastTime = now;
+          lastLoaded = evt.loaded;
+        } else if (rollingRate === 0) {
+          rollingRate = evt.loaded / elapsedSec;
+        }
+
+        const bytesPerSec = Math.max(0, rollingRate);
+        const remaining = Math.max(0, evt.total - evt.loaded);
+        const etaSec = bytesPerSec > 0 ? remaining / bytesPerSec : 0;
+        const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+
+        onProgress(pct, {
+          loaded: evt.loaded,
+          total: evt.total,
+          bytesPerSec,
+          etaSec,
+        });
       }
     };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("Unggahan dibatalkan", "AbortError"));
+    };
+
     xhr.onload = () => {
+      cleanup();
       try {
         const data = JSON.parse(xhr.responseText || "{}");
         if (xhr.status >= 200 && xhr.status < 300) {
@@ -250,7 +443,12 @@ export function uploadMediaWithProgress(
         reject(new Error(`Upload gagal (HTTP ${xhr.status})`));
       }
     };
-    xhr.onerror = () => reject(new Error("Koneksi ke server gagal saat upload"));
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("Koneksi ke server gagal saat upload"));
+    };
+
     const form = new FormData();
     form.append("video", file);
     xhr.send(form);

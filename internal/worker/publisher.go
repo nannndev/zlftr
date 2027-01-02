@@ -46,6 +46,7 @@ func (s *Scheduler) tickJobs(ctx context.Context) {
 		JOIN accounts a ON a.id = j.account_id
 		WHERE j.status IN ('pending', 'polling')
 		  AND datetime(j.next_run_at) <= datetime('now')
+		  AND p.status != 'draft'
 		  AND m.status = 'ready'
 		  AND a.status = 'active'
 		ORDER BY j.next_run_at ASC

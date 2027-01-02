@@ -51,7 +51,7 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode(), nil
 }
 
-func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.TokenBundle, error) {
+func (p *Provider) ExchangeCode(ctx context.Context, code, _ string) ([]platform.TokenBundle, error) {
 	if !p.IsConfigured() {
 		return nil, fmt.Errorf("YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET belum dikonfigurasi")
 	}

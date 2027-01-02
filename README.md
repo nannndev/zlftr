@@ -41,7 +41,7 @@ make build
 
 Claude Code:
 ```bash
-claude mcp add zlftr -e ZLFTR_BASE_URL=http://localhost:8080 -- /path/ke/bin/zlftr mcp
+claude mcp add zlftr -e ZLFTR_BASE_URL=http://localhost:8080 -e ZLFTR_API_TOKEN=token-anda -- /path/ke/bin/zlftr mcp
 ```
 
 Client lain (Claude Desktop, Cursor, dan sejenisnya):
@@ -51,7 +51,7 @@ Client lain (Claude Desktop, Cursor, dan sejenisnya):
     "zlftr": {
       "command": "/path/ke/bin/zlftr",
       "args": ["mcp"],
-      "env": { "ZLFTR_BASE_URL": "http://localhost:8080" }
+      "env": { "ZLFTR_BASE_URL": "http://localhost:8080", "ZLFTR_API_TOKEN": "token-anda" }
     }
   }
 }
@@ -59,7 +59,13 @@ Client lain (Claude Desktop, Cursor, dan sejenisnya):
 
 - `upload_video` membaca file dari komputer tempat `zlftr mcp` dijalankan, jadi daemon boleh berada di VPS.
 - `create_post` wajib memilih `scheduled_at` (waktu yang akan datang, dengan offset zona waktu) atau `publish_now`.
-- REST API zlftr tidak punya autentikasi. Jangan membukanya ke internet tanpa VPN, SSH tunnel, atau proteksi di reverse proxy.
+- `ZLFTR_API_TOKEN` harus sama dengan yang di `.env` daemon. Skrip lain memakai header `Authorization: Bearer <token>`.
+
+## Login dan Akses
+
+- **Tanpa `ZLFTR_PASSWORD`**, zlftr hanya melayani komputer tempat ia berjalan (`localhost`). Perangkat lain, reverse proxy, dan container Docker ditolak.
+- **Untuk VPS atau Docker**, isi `ZLFTR_PASSWORD` (minimal 10 karakter) dan `ZLFTR_API_TOKEN` (`openssl rand -hex 32`), set `ZLFTR_BASE_URL` ke alamat `https://`, lalu mulai ulang.
+- Sesi berlaku 30 hari sejak kunjungan terakhir. Mengganti password mengeluarkan semua perangkat.
 
 ## Push ke GitHub
 ```bash
