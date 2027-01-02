@@ -275,3 +275,55 @@ func TestRefreshKeepsAccountWhenNetworkIsDown(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftPostsAreNotPublishedUntilScheduledAndCoverCleaned(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{DBPath: filepath.Join(tmp, "draft.db"), TmpDir: tmp}
+	store, err := db.OpenSQLite(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cipher := crypto.NewDevCipher()
+	encTok, _ := cipher.Encrypt("tok")
+	videoFile := filepath.Join(tmp, "v_draft.mp4")
+	coverFile := filepath.Join(tmp, "v_draft_cover.jpg")
+	_ = os.WriteFile(videoFile, []byte("vid"), 0o644)
+	_ = os.WriteFile(coverFile, []byte("jpg"), 0o644)
+
+	_, _ = store.Exec(`INSERT INTO accounts (id, platform, external_account_id, display_name, access_token_enc, status) VALUES ('a1', 'instagram', 'ig1', '@demo', ?, 'active')`, encTok)
+	_, _ = store.Exec(`INSERT INTO media_assets (id, original_filename, local_raw_path, local_ready_path, r2_public_url, status) VALUES ('m1', 'v.mp4', ?, ?, 'https://r2.example/v.mp4', 'ready')`, videoFile, videoFile)
+	_, _ = store.Exec(`INSERT INTO media_covers (media_asset_id, local_cover_path) VALUES ('m1', ?)`, coverFile)
+	_, _ = store.Exec(`INSERT INTO posts (id, media_asset_id, title, scheduled_at, status) VALUES ('p-draft', 'm1', 'Draft', datetime('now', '-5 minutes'), 'draft')`)
+	_, _ = store.Exec(`INSERT INTO publish_jobs (id, post_id, account_id, platform, status, next_run_at) VALUES ('j-draft', 'p-draft', 'a1', 'instagram', 'pending', datetime('now', '-5 minutes'))`)
+
+	mock := &mockProvider{name: "instagram"}
+	sched := NewScheduler(cfg, store, media.NewProcessor(), storage.NewR2Client(cfg), cipher,
+		api.NewSSEBroker(), platform.NewRegistry(mock), notify.NewNotifier(cfg))
+	ctx := context.Background()
+
+	// While post is draft, tickJobs must NOT publish it
+	sched.tickJobs(ctx)
+	if mock.startCalls != 0 {
+		t.Fatalf("draft post seharusnya tidak dipublikasikan, startCalls=%d", mock.startCalls)
+	}
+
+	// Flip to scheduled -> tickJobs picks it up and publishes
+	_, _ = store.Exec(`UPDATE posts SET status = 'scheduled' WHERE id = 'p-draft'`)
+	sched.tickJobs(ctx)
+	_, _ = store.Exec(`UPDATE publish_jobs SET next_run_at = datetime('now', '-1 second') WHERE id = 'j-draft'`)
+	sched.tickJobs(ctx)
+
+	var jobStatus string
+	_ = store.QueryRow(`SELECT status FROM publish_jobs WHERE id = 'j-draft'`).Scan(&jobStatus)
+	if jobStatus != "published" {
+		t.Fatalf("expected published after deploy, got %q", jobStatus)
+	}
+
+	// tickCleanup removes both video file and cover file
+	sched.tickCleanup(ctx)
+	if _, err := os.Stat(coverFile); !os.IsNotExist(err) {
+		t.Fatalf("file cover seharusnya ikut dibersihkan oleh cleaner")
+	}
+}
