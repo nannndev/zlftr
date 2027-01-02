@@ -9,10 +9,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/username/zlftr/internal/api"
 	"github.com/username/zlftr/internal/config"
 	"github.com/username/zlftr/internal/crypto"
 	"github.com/username/zlftr/internal/db"
+	"github.com/username/zlftr/internal/mcpserver"
 	"github.com/username/zlftr/internal/media"
 	"github.com/username/zlftr/internal/notify"
 	"github.com/username/zlftr/internal/platform"
@@ -26,6 +28,14 @@ import (
 
 func main() {
 	cfg := config.Load()
+
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		// stdout milik protokol MCP; log bawaan sudah ke stderr.
+		if err := mcpserver.New(cfg.BaseURL).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+			log.Fatalf("mcp: %v", err)
+		}
+		return
+	}
 
 	if err := os.MkdirAll(cfg.TmpDir, 0o755); err != nil {
 		log.Fatalf("gagal membuat folder tmp: %v", err)

@@ -9,7 +9,8 @@ import (
 )
 
 // tickCleanup menghapus file sementara lokal & object Cloudflare R2 untuk media_assets
-// yang seluruh publish_jobs-nya sudah mencapai status terminal ('published' atau 'failed').
+// yang seluruh publish_jobs-nya sudah tayang, atau gagal lebih dari 7 hari yang lalu.
+// Selama 7 hari itu file dipertahankan supaya job yang gagal masih bisa dicoba lagi.
 func (s *Scheduler) tickCleanup(ctx context.Context) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.local_raw_path, ''), COALESCE(m.local_ready_path, ''), COALESCE(m.r2_object_key, '')
@@ -24,7 +25,8 @@ func (s *Scheduler) tickCleanup(ctx context.Context) {
 		      SELECT 1 FROM posts p
 		      JOIN publish_jobs j ON j.post_id = p.id
 		      WHERE p.media_asset_id = m.id
-		        AND j.status NOT IN ('published', 'failed')
+		        AND j.status != 'published'
+		        AND NOT (j.status = 'failed' AND datetime(j.updated_at) <= datetime('now', '-7 days'))
 		  )
 		LIMIT 10
 	`)

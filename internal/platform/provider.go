@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -41,6 +42,9 @@ type PublishRequest struct {
 	OptionsJSON       string
 }
 
+// ErrRejected menandai kiriman yang ditolak final oleh platform: percobaan berikutnya harus mengirim ulang, bukan mengecek container lama.
+var ErrRejected = errors.New("ditolak platform")
+
 type PublishResult struct {
 	ContainerID   string
 	PostID        string
@@ -62,7 +66,8 @@ type Provider interface {
 	Name() string
 	IsConfigured() bool
 	AuthURL(state string) (string, error)
-	ExchangeCode(ctx context.Context, code string) (TokenBundle, error)
+	// ExchangeCode mengembalikan semua akun yang diizinkan dalam satu login, minimal satu.
+	ExchangeCode(ctx context.Context, code string) ([]TokenBundle, error)
 	RefreshToken(ctx context.Context, currentAccessToken, currentRefreshToken string) (TokenBundle, error)
 	StartPublish(ctx context.Context, req PublishRequest) (PublishResult, error)
 	PollStatus(ctx context.Context, req PublishRequest, containerID string) (PublishResult, error)

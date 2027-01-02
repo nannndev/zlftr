@@ -1,19 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  AlertCircle,
-  BarChart3,
-  CheckCircle2,
-  Film,
-  Layers,
-  Link2,
-  Upload,
-  X,
-} from "lucide-react";
-import { StatusPill } from "@/components/ui/primitives";
+import { BarChart3, BookOpen, Film, Layers, Link2, Plus } from "lucide-react";
+import { Notice, NoticeMessage } from "@/components/ui/primitives";
 import { ComposerTab } from "@/components/ComposerTab";
 import { VideosTab } from "@/components/VideosTab";
 import { QueueTab } from "@/components/QueueTab";
 import { AnalyticsTab } from "@/components/AnalyticsTab";
+import { GuideTab } from "@/components/GuideTab";
+import { Intro } from "@/components/Intro";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccountsTab } from "@/components/AccountsTab";
 import {
   Account,
@@ -26,11 +20,41 @@ import {
   fetchMediaLibrary,
   fetchPosts,
 } from "@/lib/api";
+import { startTour } from "@/lib/tour";
+import { cn } from "@/lib/utils";
 
-type TabKey = "composer" | "videos" | "queue" | "analytics" | "accounts";
+const NAV = [
+  { key: "composer", label: "Buat post", icon: Plus },
+  { key: "queue", label: "Antrean", icon: Layers },
+  { key: "videos", label: "Video", icon: Film },
+  { key: "analytics", label: "Performa", icon: BarChart3 },
+  { key: "accounts", label: "Akun", icon: Link2 },
+] as const;
+
+// Panduan di luar NAV supaya bilah bawah ponsel tetap lima tombol
+const TABS = [...NAV.map((n) => n.key), "guide"] as const;
+type TabKey = (typeof TABS)[number];
+
+const INTRO_KEY = "zlftr:intro-seen";
+
+function introSeen(): boolean {
+  try {
+    return localStorage.getItem(INTRO_KEY) !== null;
+  } catch {
+    return true;
+  }
+}
 
 export default function App() {
-  const [tab, setTab] = useState<TabKey>("composer");
+  const [tab, setTabState] = useState<TabKey>(
+    () =>
+      TABS.find((t) => t === new URLSearchParams(window.location.search).get("tab")) ??
+      "composer"
+  );
+  const [loading, setLoading] = useState(true);
+  const [showIntro, setShowIntro] = useState(
+    () => !introSeen() && !/[?&](connected|oauth_error)=/.test(window.location.search)
+  );
   const [sseOnline, setSseOnline] = useState(false);
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -38,7 +62,29 @@ export default function App() {
   const [posts, setPosts] = useState<Post[]>([]);
   const [media, setMedia] = useState<MediaLibraryItem[]>([]);
   const [activeMedia, setActiveMedia] = useState<MediaAsset | null>(null);
-  const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [banner, setBanner] = useState<NoticeMessage | null>(null);
+
+  function setTab(key: TabKey) {
+    setTabState(key);
+    window.history.replaceState({}, "", `/?tab=${key}`);
+    window.scrollTo(0, 0);
+  }
+
+  function closeIntro() {
+    setShowIntro(false);
+    try {
+      localStorage.setItem(INTRO_KEY, "1");
+    } catch {
+      // mode privat: perkenalan muncul lagi lain kali
+    }
+  }
+
+  function beginTour() {
+    closeIntro();
+    setTab("composer");
+    // Tunggu animasi masuk selesai supaya sorotan pas di tempatnya
+    window.setTimeout(startTour, 350);
+  }
 
   const loadAll = useCallback(async () => {
     try {
@@ -54,7 +100,12 @@ export default function App() {
       setPosts(postRes.posts);
       setMedia(mediaRes.media);
     } catch {
-      // Backend mungkin belum berjalan saat dev UI terpisah
+      setBanner({
+        kind: "err",
+        text: "Data tidak bisa dimuat. Pastikan server zlftr berjalan, lalu muat ulang halaman.",
+      });
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -86,31 +137,29 @@ export default function App() {
     }
   }, []);
 
+  const changeMedia = useCallback(
+    (asset: MediaAsset | null) => {
+      setActiveMedia(asset);
+      if (asset) refreshMedia();
+    },
+    [refreshMedia]
+  );
+
   // Baca query params dari redirect OAuth callback
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const qTab = params.get("tab");
-    if (
-      qTab === "composer" ||
-      qTab === "videos" ||
-      qTab === "queue" ||
-      qTab === "analytics" ||
-      qTab === "accounts"
-    ) {
-      setTab(qTab);
-    }
     const connected = params.get("connected");
     const name = params.get("name");
     const oauthErr = params.get("oauth_error");
     if (connected) {
       setBanner({
         kind: "ok",
-        text: `Akun ${connected.toUpperCase()} (${name || "terhubung"}) berhasil disambungkan.`,
+        text: `Akun ${name || connected} terhubung.`,
       });
-      window.history.replaceState({}, "", "/");
+      window.history.replaceState({}, "", "/?tab=accounts");
     } else if (oauthErr) {
-      setBanner({ kind: "err", text: `OAuth gagal: ${oauthErr}` });
-      window.history.replaceState({}, "", "/");
+      setBanner({ kind: "err", text: `Akun tidak terhubung: ${oauthErr}` });
+      window.history.replaceState({}, "", "/?tab=accounts");
     }
   }, []);
 
@@ -131,6 +180,7 @@ export default function App() {
         if (msg.type.startsWith("media.")) {
           setActiveMedia((prev) => {
             if (!prev || prev.id !== msg.payload.id) return prev;
+            if (msg.type === "media.deleted") return null;
             return {
               ...prev,
               status: (msg.payload.status as MediaAsset["status"]) || prev.status,
@@ -159,152 +209,161 @@ export default function App() {
     return () => es.close();
   }, [refreshAccounts, refreshMedia, refreshPosts]);
 
+  const attention = posts.filter((p) => p.status === "failed" || p.status === "partial").length;
+
+  const system = [
+    { ok: sseOnline, text: sseOnline ? "Terhubung" : "Server terputus" },
+    {
+      ok: !!health?.ffmpeg_available,
+      text: health?.ffmpeg_available ? "FFmpeg siap" : "FFmpeg tidak ada",
+    },
+    {
+      ok: !!health?.r2_configured,
+      text: health?.r2_configured ? "R2 siap" : "R2 belum diatur",
+    },
+  ];
+
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      {/* Topbar */}
-      <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4">
-          <div className="flex items-center gap-3">
-            <span className="font-mono text-sm font-semibold tracking-tight">
-              zlftr
-            </span>
-            <span className="text-xs text-muted-foreground">/ zen lifter</span>
-          </div>
+    <div className="mx-auto min-h-dvh max-w-[1240px] md:grid md:grid-cols-[208px_minmax(0,1fr)]">
+      <header className="flex items-center justify-between px-4 pt-5 md:sticky md:top-0 md:h-dvh md:flex-col md:items-stretch md:justify-start md:border-r md:border-border md:py-7">
+        <span className="metal-text text-xl font-bold tracking-tight [font-stretch:125%] md:mb-8 md:px-3">
+          zlftr
+        </span>
 
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 font-mono text-[11px] text-muted-foreground">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  sseOnline ? "bg-foreground" : "bg-muted-foreground/40"
-                }`}
-              />
-              {sseOnline ? "SSE LIVE" : "OFFLINE"}
-            </span>
-            <StatusPill
-              label={health?.ffmpeg_available ? "FFMPEG 1-SLOT" : "NO FFMPEG"}
-              muted={!health?.ffmpeg_available}
-            />
-            <StatusPill
-              label={health?.r2_configured ? "R2 READY" : "LOCAL ONLY"}
-              muted={!health?.r2_configured}
-            />
-          </div>
-        </div>
-      </header>
-
-      {/* OAuth / System Banner */}
-      {banner && (
-        <div className="mx-auto max-w-6xl px-4 pt-4">
-          <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2">
-              {banner.kind === "ok" ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-foreground" />
-              ) : (
-                <AlertCircle className="h-4 w-4 shrink-0 text-foreground" />
-              )}
-              <span>{banner.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Layout */}
-      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-4 py-6 md:grid-cols-[200px_1fr]">
-        {/* Sidebar */}
-        <nav className="flex flex-row gap-1 overflow-x-auto md:flex-col">
-          {(
-            [
-              { key: "composer", label: "Composer", icon: Upload },
-              { key: "videos", label: "Videos", icon: Film },
-              { key: "queue", label: "Queue & Calendar", icon: Layers },
-              { key: "analytics", label: "Analytics", icon: BarChart3 },
-              { key: "accounts", label: "Accounts", icon: Link2 },
-            ] as const
-          ).map(({ key, label, icon: Icon }) => (
+        {/* Di ponsel navigasi menempel di bawah agar terjangkau ibu jari */}
+        <nav
+          aria-label="Utama"
+          className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-border bg-background pb-[env(safe-area-inset-bottom)] md:static md:flex md:flex-col md:gap-1 md:border-0 md:pb-0"
+        >
+          {NAV.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
+              type="button"
+              data-tour={key}
+              aria-current={tab === key ? "page" : undefined}
               onClick={() => setTab(key)}
-              className={`flex shrink-0 items-center justify-between rounded-md px-3 py-2 text-left text-sm transition-colors ${
+              className={cn(
+                "relative flex flex-col items-center gap-1 py-2.5 text-[11px] font-medium transition-colors -outline-offset-2 md:flex-row md:gap-3 md:rounded-md md:px-3 md:py-2 md:text-sm",
                 tab === key
-                  ? "bg-muted font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-card hover:text-foreground"
-              }`}
+                  ? "text-foreground md:bg-muted"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
             >
-              <span className="flex items-center gap-2.5">
-                <Icon className="h-4 w-4" />
-                {label}
-              </span>
-              {key === "videos" && media.length > 0 && (
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {media.length}
-                </span>
-              )}
-              {key === "queue" && posts.length > 0 && (
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {posts.length}
-                </span>
-              )}
-              {key === "accounts" && accounts.length > 0 && (
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {accounts.length}
+              <Icon className="h-5 w-5 md:h-4 md:w-4" />
+              {label}
+              {key === "queue" && attention > 0 && (
+                <span className="absolute right-3 top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-nolift px-1 text-[11px] font-bold text-background md:static md:ml-auto">
+                  {attention}
+                  <span className="sr-only"> perlu perhatian</span>
                 </span>
               )}
             </button>
           ))}
         </nav>
 
-        {/* Content */}
-        <main className="min-w-0">
-          {tab === "composer" && (
-            <ComposerTab
-              accounts={accounts}
-              activeMedia={activeMedia}
-              onMediaChange={(asset) => {
-                setActiveMedia(asset);
-                if (asset) refreshMedia();
-              }}
-              onPostCreated={() => {
-                refreshPosts();
-                refreshMedia();
-                setTab("queue");
-              }}
-              onGoAccounts={() => setTab("accounts")}
-            />
+        <button
+          type="button"
+          data-tour="guide"
+          aria-current={tab === "guide" ? "page" : undefined}
+          onClick={() => setTab("guide")}
+          className={cn(
+            "ml-auto mr-1 flex items-center gap-3 rounded-md p-2 text-sm font-medium transition-colors md:mx-0 md:mt-1 md:px-3",
+            tab === "guide"
+              ? "bg-muted text-foreground"
+              : "text-muted-foreground hover:text-foreground"
           )}
+        >
+          <BookOpen className="h-5 w-5 md:h-4 md:w-4" />
+          <span className="sr-only md:not-sr-only">Panduan</span>
+        </button>
+        <ThemeToggle />
 
-          {tab === "videos" && (
-            <VideosTab
-              media={media}
-              posts={posts}
-              accounts={accounts}
-              onRefreshMedia={refreshMedia}
-              onRefreshPosts={refreshPosts}
-              onGoAccounts={() => setTab("accounts")}
-            />
-          )}
+        <ul className="flex gap-3 md:mt-auto md:flex-col md:gap-2 md:px-3">
+          {(health ? system : system.slice(0, 1)).map((item) => (
+            <li
+              key={item.text}
+              title={item.text}
+              className="relative flex items-center gap-2 text-xs text-muted-foreground"
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "h-2 w-2 rounded-full border",
+                  item.ok ? "border-foreground bg-foreground" : "border-muted-foreground"
+                )}
+              />
+              <span className="sr-only md:not-sr-only">{item.text}</span>
+            </li>
+          ))}
+        </ul>
+      </header>
 
-          {tab === "queue" && (
-            <QueueTab posts={posts} onRefresh={refreshPosts} />
-          )}
+      <main className="min-w-0 px-4 pb-28 pt-6 md:px-8 md:py-7">
+        {banner && <Notice className="mb-6" message={banner} onClose={() => setBanner(null)} />}
 
-          {tab === "analytics" && <AnalyticsTab />}
+        {/* Tetap terpasang supaya draf tidak hilang saat pindah tab */}
+        <div hidden={tab !== "composer"} className="enter">
+          <ComposerTab
+            loading={loading}
+            accounts={accounts}
+            activeMedia={activeMedia}
+            onMediaChange={changeMedia}
+            onPostCreated={() => {
+              refreshPosts();
+              refreshMedia();
+              setTab("queue");
+            }}
+            onGoAccounts={() => setTab("accounts")}
+          />
+        </div>
 
-          {tab === "accounts" && (
-            <AccountsTab
-              accounts={accounts}
-              configured={configured}
-              onRefresh={refreshAccounts}
-            />
-          )}
-        </main>
-      </div>
+        {tab !== "composer" && (
+          <div key={tab} className="enter">
+            {tab === "videos" && (
+              <VideosTab
+                loading={loading}
+                media={media}
+                onRefreshMedia={refreshMedia}
+                onRefreshPosts={refreshPosts}
+                onCompose={(item) => {
+                  setActiveMedia(item);
+                  setTab("composer");
+                }}
+              />
+            )}
+
+            {tab === "queue" && (
+              <QueueTab loading={loading} posts={posts} onRefresh={refreshPosts} onCompose={() => setTab("composer")} />
+            )}
+
+            {tab === "analytics" && <AnalyticsTab />}
+
+            {tab === "accounts" && (
+              <AccountsTab
+                loading={loading}
+                accounts={accounts}
+                configured={configured}
+                onRefresh={() => {
+                  refreshAccounts();
+                  refreshPosts();
+                }}
+              />
+            )}
+            {tab === "guide" && (
+              <GuideTab
+                health={health}
+                accounts={accounts}
+                posts={posts}
+                onTour={beginTour}
+                onGoAccounts={() => setTab("accounts")}
+                onCompose={() => setTab("composer")}
+              />
+            )}
+          </div>
+        )}
+      </main>
+
+      {showIntro && <Intro onClose={closeIntro} onTour={beginTour} />}
     </div>
   );
 }

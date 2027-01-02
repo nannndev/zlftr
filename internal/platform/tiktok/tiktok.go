@@ -49,9 +49,9 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	return "https://www.tiktok.com/v2/auth/authorize/?" + q.Encode(), nil
 }
 
-func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.TokenBundle, error) {
+func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.TokenBundle, error) {
 	if !p.IsConfigured() {
-		return platform.TokenBundle{}, fmt.Errorf("TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET belum dikonfigurasi")
+		return nil, fmt.Errorf("TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET belum dikonfigurasi")
 	}
 
 	form := url.Values{}
@@ -72,14 +72,14 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiBaseURL+"/oauth/token/", strings.NewReader(form.Encode()))
 	if err != nil {
-		return platform.TokenBundle{}, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := p.doJSON(req, &tokResp); err != nil {
-		return platform.TokenBundle{}, fmt.Errorf("tiktok exchange code gagal: %w", err)
+		return nil, fmt.Errorf("tiktok exchange code gagal: %w", err)
 	}
 	if tokResp.Error != "" {
-		return platform.TokenBundle{}, fmt.Errorf("tiktok oauth error: %s (%s)", tokResp.Error, tokResp.ErrorDesc)
+		return nil, fmt.Errorf("tiktok oauth error: %s (%s)", tokResp.Error, tokResp.ErrorDesc)
 	}
 
 	displayName := tokResp.OpenID
@@ -108,14 +108,14 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 		expiresIn = 86400
 	}
 
-	return platform.TokenBundle{
+	return []platform.TokenBundle{{
 		AccessToken:       tokResp.AccessToken,
 		RefreshToken:      tokResp.RefreshToken,
 		ExpiresAt:         time.Now().UTC().Add(time.Duration(expiresIn) * time.Second),
 		ExternalAccountID: tokResp.OpenID,
 		DisplayName:       displayName,
 		Scopes:            tokResp.Scope,
-	}, nil
+	}}, nil
 }
 
 func (p *Provider) RefreshToken(ctx context.Context, _, currentRefreshToken string) (platform.TokenBundle, error) {
@@ -271,7 +271,7 @@ func (p *Provider) PollStatus(ctx context.Context, req platform.PublishRequest, 
 			StatusMessage: fmt.Sprintf("TikTok selesai (%s)", resp.Data.Status),
 		}, nil
 	case "FAILED":
-		return platform.PublishResult{}, fmt.Errorf("TikTok publish gagal: %s", resp.Data.FailReason)
+		return platform.PublishResult{}, fmt.Errorf("%w: TikTok: %s", platform.ErrRejected, resp.Data.FailReason)
 	default:
 		return platform.PublishResult{
 			ContainerID:   containerID,

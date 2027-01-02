@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -258,54 +259,70 @@ func oauthCallbackHandler(d Deps, states *oauthStateStore) http.HandlerFunc {
 			return
 		}
 
-		bundle, err := provider.ExchangeCode(r.Context(), code)
+		bundles, err := provider.ExchangeCode(r.Context(), code)
 		if err != nil {
 			failRedirect(err.Error())
 			return
 		}
 
-		accessEnc, err := d.Cipher.Encrypt(bundle.AccessToken)
-		if err != nil {
-			failRedirect("gagal mengenkripsi access token")
-			return
-		}
-		var refreshEnc []byte
-		if bundle.RefreshToken != "" {
-			refreshEnc, err = d.Cipher.Encrypt(bundle.RefreshToken)
-			if err != nil {
-				failRedirect("gagal mengenkripsi refresh token")
-				return
-			}
-		}
-
-		accID := uuid.NewString()
-		expStr := bundle.ExpiresAt.UTC().Format(sqliteTimeLayout)
-		_, err = d.DB.ExecContext(r.Context(), `
-			INSERT INTO accounts (
-				id, platform, external_account_id, display_name,
-				access_token_enc, refresh_token_enc, token_expires_at, scopes, status
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
-			ON CONFLICT(platform, external_account_id) DO UPDATE SET
-				display_name      = excluded.display_name,
-				access_token_enc  = excluded.access_token_enc,
-				refresh_token_enc = COALESCE(excluded.refresh_token_enc, accounts.refresh_token_enc),
-				token_expires_at  = excluded.token_expires_at,
-				scopes            = excluded.scopes,
-				status            = 'active',
-				updated_at        = CURRENT_TIMESTAMP
-		`, accID, plat, bundle.ExternalAccountID, bundle.DisplayName, accessEnc, refreshEnc, expStr, bundle.Scopes)
+		tx, err := d.DB.BeginTx(r.Context(), nil)
 		if err != nil {
 			failRedirect("gagal menyimpan akun ke SQLite: " + err.Error())
 			return
 		}
+		defer func() { _ = tx.Rollback() }()
 
+		names := make([]string, 0, len(bundles))
+		for _, bundle := range bundles {
+			accessEnc, err := d.Cipher.Encrypt(bundle.AccessToken)
+			if err != nil {
+				failRedirect("gagal mengenkripsi access token")
+				return
+			}
+			var refreshEnc []byte
+			if bundle.RefreshToken != "" {
+				refreshEnc, err = d.Cipher.Encrypt(bundle.RefreshToken)
+				if err != nil {
+					failRedirect("gagal mengenkripsi refresh token")
+					return
+				}
+			}
+
+			accID := uuid.NewString()
+			expStr := bundle.ExpiresAt.UTC().Format(sqliteTimeLayout)
+			_, err = tx.ExecContext(r.Context(), `
+				INSERT INTO accounts (
+					id, platform, external_account_id, display_name,
+					access_token_enc, refresh_token_enc, token_expires_at, scopes, status
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
+				ON CONFLICT(platform, external_account_id) DO UPDATE SET
+					display_name      = excluded.display_name,
+					access_token_enc  = excluded.access_token_enc,
+					refresh_token_enc = COALESCE(excluded.refresh_token_enc, accounts.refresh_token_enc),
+					token_expires_at  = excluded.token_expires_at,
+					scopes            = excluded.scopes,
+					status            = 'active',
+					updated_at        = CURRENT_TIMESTAMP
+			`, accID, plat, bundle.ExternalAccountID, bundle.DisplayName, accessEnc, refreshEnc, expStr, bundle.Scopes)
+			if err != nil {
+				failRedirect("gagal menyimpan akun ke SQLite: " + err.Error())
+				return
+			}
+			names = append(names, bundle.DisplayName)
+		}
+		if err := tx.Commit(); err != nil {
+			failRedirect("gagal menyimpan akun ke SQLite: " + err.Error())
+			return
+		}
+
+		name := strings.Join(names, ", ")
 		d.Broker.Publish(Event{
 			Type: "account.connected",
 			Payload: map[string]any{
 				"platform":     plat,
-				"display_name": bundle.DisplayName,
+				"display_name": name,
 			},
 		})
-		http.Redirect(w, r, "/?tab=accounts&connected="+url.QueryEscape(plat)+"&name="+url.QueryEscape(bundle.DisplayName), http.StatusFound)
+		http.Redirect(w, r, "/?tab=accounts&connected="+url.QueryEscape(plat)+"&name="+url.QueryEscape(name), http.StatusFound)
 	}
 }

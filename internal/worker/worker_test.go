@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,6 +21,7 @@ type mockProvider struct {
 	name       string
 	pollCalls  int
 	startCalls int
+	pollErr    error
 }
 
 func (m *mockProvider) Name() string       { return m.name }
@@ -27,8 +29,8 @@ func (m *mockProvider) IsConfigured() bool { return true }
 func (m *mockProvider) AuthURL(string) (string, error) {
 	return "https://example.com/auth", nil
 }
-func (m *mockProvider) ExchangeCode(context.Context, string) (platform.TokenBundle, error) {
-	return platform.TokenBundle{}, nil
+func (m *mockProvider) ExchangeCode(context.Context, string) ([]platform.TokenBundle, error) {
+	return nil, nil
 }
 func (m *mockProvider) RefreshToken(context.Context, string, string) (platform.TokenBundle, error) {
 	return platform.TokenBundle{}, nil
@@ -43,6 +45,9 @@ func (m *mockProvider) StartPublish(context.Context, platform.PublishRequest) (p
 }
 func (m *mockProvider) PollStatus(context.Context, platform.PublishRequest, string) (platform.PublishResult, error) {
 	m.pollCalls++
+	if m.pollErr != nil {
+		return platform.PublishResult{}, m.pollErr
+	}
 	return platform.PublishResult{
 		ContainerID:   "cont_123",
 		PostID:        "post_999",
@@ -163,5 +168,61 @@ func TestPublisherTwoStepAndAutoCleanup(t *testing.T) {
 	}
 	if snapViews != 1000 {
 		t.Fatalf("analytics_snapshots views=%d, harap 1000", snapViews)
+	}
+}
+
+func TestRejectedJobRestartsAndKeepsFileSevenDays(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.Config{DBPath: filepath.Join(tmp, "worker.db"), TmpDir: tmp}
+	store, err := db.OpenSQLite(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cipher := crypto.NewDevCipher()
+	encTok, _ := cipher.Encrypt("tok")
+	file := filepath.Join(tmp, "v.mp4")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := store.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO accounts (id, platform, external_account_id, display_name, access_token_enc, status)
+		VALUES ('a1', 'instagram', 'ig', '@demo', ?, 'active')`, encTok)
+	exec(`INSERT INTO media_assets (id, original_filename, local_raw_path, local_ready_path, r2_public_url, status)
+		VALUES ('m1', 'v.mp4', ?, ?, 'https://r2.example/v.mp4', 'ready')`, file, file)
+	exec(`INSERT INTO posts (id, media_asset_id, title, caption, hashtags, scheduled_at, status)
+		VALUES ('p1', 'm1', 'T', '', '', datetime('now', '-1 minute'), 'scheduled')`)
+	exec(`INSERT INTO publish_jobs (id, post_id, account_id, platform, status, attempt_count, platform_container_id, next_run_at)
+		VALUES ('j1', 'p1', 'a1', 'instagram', 'polling', 3, 'cont_lama', datetime('now', '-1 minute'))`)
+
+	mock := &mockProvider{name: "instagram", pollErr: fmt.Errorf("%w: rasio salah", platform.ErrRejected)}
+	sched := NewScheduler(cfg, store, media.NewProcessor(), storage.NewR2Client(cfg), cipher,
+		api.NewSSEBroker(), platform.NewRegistry(mock), notify.NewNotifier(cfg))
+	ctx := context.Background()
+
+	sched.tickJobs(ctx)
+	var status, container, mediaStatus string
+	if err := store.QueryRow(`SELECT status, COALESCE(platform_container_id, '') FROM publish_jobs WHERE id = 'j1'`).Scan(&status, &container); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || container != "" {
+		t.Fatalf("status=%q container=%q, harap failed tanpa container", status, container)
+	}
+
+	for _, tc := range []struct{ age, want string }{{"-6 days", "ready"}, {"-8 days", "cleaned"}} {
+		exec(`UPDATE publish_jobs SET updated_at = datetime('now', ?) WHERE id = 'j1'`, tc.age)
+		sched.tickCleanup(ctx)
+		if err := store.QueryRow(`SELECT status FROM media_assets WHERE id = 'm1'`).Scan(&mediaStatus); err != nil {
+			t.Fatal(err)
+		}
+		_, statErr := os.Stat(file)
+		if mediaStatus != tc.want || os.IsNotExist(statErr) != (tc.want == "cleaned") {
+			t.Fatalf("gagal %s: media=%q stat=%v, harap %s", tc.age, mediaStatus, statErr, tc.want)
+		}
 	}
 }

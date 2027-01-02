@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -195,18 +196,22 @@ func (s *Scheduler) executeJob(ctx context.Context, job queuedJob) {
 func (s *Scheduler) handleJobError(ctx context.Context, job queuedJob, jobErr error) {
 	nextAttempt := job.AttemptCount + 1
 	errMsg := jobErr.Error()
+	if errors.Is(jobErr, platform.ErrRejected) {
+		job.ContainerID = ""
+	}
 	s.appendJobLog(ctx, job.ID, "error", errMsg)
 
 	if nextAttempt >= job.MaxAttempts {
 		_, _ = s.db.ExecContext(ctx, `
 			UPDATE publish_jobs
 			SET status = 'failed',
+			    platform_container_id = ?,
 			    attempt_count = ?,
 			    last_error = ?,
 			    locked_at = NULL,
 			    updated_at = CURRENT_TIMESTAMP
 			WHERE id = ?
-		`, nextAttempt, errMsg, job.ID)
+		`, job.ContainerID, nextAttempt, errMsg, job.ID)
 		s.recomputePostStatus(ctx, job.PostID)
 		s.broker.Publish(api.Event{
 			Type: "job.failed",
@@ -235,13 +240,14 @@ func (s *Scheduler) handleJobError(ctx context.Context, job queuedJob, jobErr er
 	_, _ = s.db.ExecContext(ctx, `
 		UPDATE publish_jobs
 		SET status = ?,
+		    platform_container_id = ?,
 		    attempt_count = ?,
 		    next_run_at = ?,
 		    last_error = ?,
 		    locked_at = NULL,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?
-	`, nextStatus, nextAttempt, nextRun, errMsg, job.ID)
+	`, nextStatus, job.ContainerID, nextAttempt, nextRun, errMsg, job.ID)
 
 	s.appendJobLog(ctx, job.ID, "warn", fmt.Sprintf("Retry #%d dijadwalkan dalam %.0f detik", nextAttempt, backoffSec))
 	s.broker.Publish(api.Event{

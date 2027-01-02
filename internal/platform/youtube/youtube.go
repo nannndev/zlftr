@@ -46,14 +46,14 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	q.Set("response_type", "code")
 	q.Set("scope", "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly")
 	q.Set("access_type", "offline")
-	q.Set("prompt", "consent")
+	q.Set("prompt", "select_account consent")
 	q.Set("state", state)
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode(), nil
 }
 
-func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.TokenBundle, error) {
+func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.TokenBundle, error) {
 	if !p.IsConfigured() {
-		return platform.TokenBundle{}, fmt.Errorf("YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET belum dikonfigurasi")
+		return nil, fmt.Errorf("YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET belum dikonfigurasi")
 	}
 
 	form := url.Values{}
@@ -71,17 +71,17 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return platform.TokenBundle{}, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := p.doJSON(req, &tokResp); err != nil {
-		return platform.TokenBundle{}, fmt.Errorf("google exchange code gagal: %w", err)
+		return nil, fmt.Errorf("google exchange code gagal: %w", err)
 	}
 
 	// Ambil channel YouTube milik user
 	chReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", nil)
 	if err != nil {
-		return platform.TokenBundle{}, err
+		return nil, err
 	}
 	chReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
 	var chResp struct {
@@ -93,10 +93,10 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 		} `json:"items"`
 	}
 	if err := p.doJSON(chReq, &chResp); err != nil {
-		return platform.TokenBundle{}, fmt.Errorf("gagal mengambil channel YouTube: %w", err)
+		return nil, fmt.Errorf("gagal mengambil channel YouTube: %w", err)
 	}
 	if len(chResp.Items) == 0 {
-		return platform.TokenBundle{}, fmt.Errorf("akun Google ini belum memiliki channel YouTube")
+		return nil, fmt.Errorf("akun Google ini belum memiliki channel YouTube")
 	}
 
 	expiresIn := tokResp.ExpiresIn
@@ -104,14 +104,14 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 		expiresIn = 3600
 	}
 
-	return platform.TokenBundle{
+	return []platform.TokenBundle{{
 		AccessToken:       tokResp.AccessToken,
 		RefreshToken:      tokResp.RefreshToken,
 		ExpiresAt:         time.Now().UTC().Add(time.Duration(expiresIn) * time.Second),
 		ExternalAccountID: chResp.Items[0].ID,
 		DisplayName:       chResp.Items[0].Snippet.Title,
 		Scopes:            tokResp.Scope,
-	}, nil
+	}}, nil
 }
 
 func (p *Provider) RefreshToken(ctx context.Context, _, currentRefreshToken string) (platform.TokenBundle, error) {

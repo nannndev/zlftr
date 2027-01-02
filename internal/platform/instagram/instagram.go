@@ -14,7 +14,7 @@ import (
 	"github.com/username/zlftr/internal/platform"
 )
 
-const graphBaseURL = "https://graph.facebook.com/v21.0"
+var graphBaseURL = "https://graph.facebook.com/v21.0"
 
 type Provider struct {
 	cfg        config.Config
@@ -48,9 +48,9 @@ func (p *Provider) AuthURL(state string) (string, error) {
 	return "https://www.facebook.com/v21.0/dialog/oauth?" + q.Encode(), nil
 }
 
-func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.TokenBundle, error) {
+func (p *Provider) ExchangeCode(ctx context.Context, code string) ([]platform.TokenBundle, error) {
 	if !p.IsConfigured() {
-		return platform.TokenBundle{}, fmt.Errorf("META_APP_ID / META_APP_SECRET belum dikonfigurasi")
+		return nil, fmt.Errorf("META_APP_ID / META_APP_SECRET belum dikonfigurasi")
 	}
 
 	// 1. Tukar authorization code dengan short-lived user token
@@ -65,7 +65,7 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 		ExpiresIn   int64  `json:"expires_in"`
 	}
 	if err := p.getJSON(ctx, graphBaseURL+"/oauth/access_token?"+q.Encode(), &shortResp); err != nil {
-		return platform.TokenBundle{}, fmt.Errorf("meta exchange code gagal: %w", err)
+		return nil, fmt.Errorf("meta exchange code gagal: %w", err)
 	}
 
 	// 2. Tukar ke long-lived token (~60 hari)
@@ -94,6 +94,7 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 	// 3. Ambil Instagram Business / Creator Account yang terhubung dengan Facebook Page
 	pq := url.Values{}
 	pq.Set("fields", "id,name,instagram_business_account{id,username,name}")
+	pq.Set("limit", "100")
 	pq.Set("access_token", accessToken)
 
 	var pagesResp struct {
@@ -108,9 +109,10 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 		} `json:"data"`
 	}
 	if err := p.getJSON(ctx, graphBaseURL+"/me/accounts?"+pq.Encode(), &pagesResp); err != nil {
-		return platform.TokenBundle{}, fmt.Errorf("gagal mengambil akun Instagram Business: %w", err)
+		return nil, fmt.Errorf("gagal mengambil akun Instagram Business: %w", err)
 	}
 
+	var bundles []platform.TokenBundle
 	for _, page := range pagesResp.Data {
 		if page.IG != nil && page.IG.ID != "" {
 			display := page.IG.Username
@@ -120,18 +122,21 @@ func (p *Provider) ExchangeCode(ctx context.Context, code string) (platform.Toke
 			if display != "" && !strings.HasPrefix(display, "@") {
 				display = "@" + display
 			}
-			return platform.TokenBundle{
+			bundles = append(bundles, platform.TokenBundle{
 				AccessToken:       accessToken,
 				RefreshToken:      accessToken,
 				ExpiresAt:         time.Now().UTC().Add(time.Duration(expiresIn) * time.Second),
 				ExternalAccountID: page.IG.ID,
 				DisplayName:       display,
 				Scopes:            "instagram_basic,instagram_content_publish,pages_show_list",
-			}, nil
+			})
 		}
 	}
 
-	return platform.TokenBundle{}, fmt.Errorf("tidak ditemukan akun Instagram Business/Creator yang terhubung ke Facebook Page")
+	if len(bundles) == 0 {
+		return nil, fmt.Errorf("tidak ditemukan akun Instagram Business/Creator yang terhubung ke Facebook Page")
+	}
+	return bundles, nil
 }
 
 func (p *Provider) RefreshToken(ctx context.Context, currentAccessToken, _ string) (platform.TokenBundle, error) {
@@ -228,7 +233,7 @@ func (p *Provider) PollStatus(ctx context.Context, req platform.PublishRequest, 
 			StatusMessage: "Meta masih memproses video Reels",
 		}, nil
 	case "ERROR", "EXPIRED":
-		return platform.PublishResult{}, fmt.Errorf("container IG gagal (%s): %s", statusResp.StatusCode, statusResp.Status)
+		return platform.PublishResult{}, fmt.Errorf("%w: container IG %s: %s", platform.ErrRejected, statusResp.StatusCode, statusResp.Status)
 	case "FINISHED", "PUBLISHED":
 		// Publish container
 		pubForm := url.Values{}

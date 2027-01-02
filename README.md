@@ -4,7 +4,7 @@
 
 ## Stack Utama
 - **Backend**: Go (`chi`), SQLite 3 (WAL mode), FFmpeg CLI, Cloudflare R2 (S3-compatible)
-- **Frontend**: React + TypeScript + Vite + Tailwind CSS + **shadcn/ui** (tema Monochrome GitHub Dark), di-embed ke binary Go lewat `//go:embed`
+- **Frontend**: React + TypeScript + Vite + Tailwind CSS + **shadcn/ui** (tema monokrom metalik, gelap dan terang), di-embed ke binary Go lewat `//go:embed`
 - **Deployment**: 1 binary executable atau 1 container Docker ringan untuk VPS 1–2 GB RAM
 
 ## Quick Start (Lokal)
@@ -34,6 +34,32 @@ cd web && npx shadcn@latest add dialog calendar dropdown-menu
 make build
 ./bin/zlftr
 ```
+
+## MCP untuk AI Agent
+
+`zlftr mcp` membuka semua fungsi zlftr (akun, unggah video, jadwal, retry, log, analytics) sebagai 19 tool MCP lewat stdio. Daemon zlftr harus sudah berjalan; tool memanggil REST API di `ZLFTR_BASE_URL`.
+
+Claude Code:
+```bash
+claude mcp add zlftr -e ZLFTR_BASE_URL=http://localhost:8080 -- /path/ke/bin/zlftr mcp
+```
+
+Client lain (Claude Desktop, Cursor, dan sejenisnya):
+```json
+{
+  "mcpServers": {
+    "zlftr": {
+      "command": "/path/ke/bin/zlftr",
+      "args": ["mcp"],
+      "env": { "ZLFTR_BASE_URL": "http://localhost:8080" }
+    }
+  }
+}
+```
+
+- `upload_video` membaca file dari komputer tempat `zlftr mcp` dijalankan, jadi daemon boleh berada di VPS.
+- `create_post` wajib memilih `scheduled_at` (waktu yang akan datang, dengan offset zona waktu) atau `publish_now`.
+- REST API zlftr tidak punya autentikasi. Jangan membukanya ke internet tanpa VPN, SSH tunnel, atau proteksi di reverse proxy.
 
 ## Push ke GitHub
 ```bash

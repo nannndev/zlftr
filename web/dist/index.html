@@ -3,9 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      // Dijalankan sebelum halaman digambar supaya tema tidak berkedip
+      try {
+        if (localStorage.getItem("zlftr:theme") === "light") document.documentElement.classList.remove("dark");
+      } catch {}
+    </script>
     <title>zlftr — Zen Lifter</title>
-    <script type="module" crossorigin src="/assets/index-Wn1Glx6R.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-B8AtDQCe.css">
+    <script type="module" crossorigin src="/assets/index-CcwN1_VV.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DIjhqtQd.css">
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-foreground selection:text-background">
     <div id="root"></div>

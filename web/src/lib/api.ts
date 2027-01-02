@@ -1,5 +1,28 @@
 export type PlatformName = "instagram" | "tiktok" | "youtube";
 
+export const PLATFORM_LABEL: Record<PlatformName, string> = {
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  youtube: "YouTube",
+};
+
+export const MEDIA_STATUS_LABEL: Record<MediaAsset["status"], string> = {
+  uploaded: "Menunggu diproses",
+  transcoding: "Sedang diproses",
+  staging: "Menyiapkan tautan",
+  ready: "Siap",
+  failed: "Gagal diproses",
+  cleaned: "File sudah dihapus",
+};
+
+export const JOB_STATUS_LABEL: Record<PublishJob["status"], string> = {
+  pending: "Menunggu",
+  processing: "Mengirim",
+  polling: "Diproses platform",
+  published: "Tayang",
+  failed: "Gagal",
+};
+
 export interface HealthInfo {
   service: string;
   status: string;
@@ -151,7 +174,7 @@ export async function deployPost(
   payload?: {
     targets?: { account_id: string; options?: Record<string, unknown> }[];
   }
-): Promise<{ id: string; status: string; deployed_jobs: number }> {
+): Promise<{ id: string; status: string }> {
   return handleJSON(
     await fetch(`/api/posts/${id}/deploy`, {
       method: "POST",
@@ -251,4 +274,13 @@ export function parseSQLiteDate(raw: string): Date {
   if (!raw) return new Date();
   if (raw.includes("T")) return new Date(raw);
   return new Date(raw.replace(" ", "T") + "Z");
+}
+
+export function titleFromFilename(name: string): string {
+  return name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+}
+
+export function toDatetimeLocalValue(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

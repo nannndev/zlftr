@@ -1,379 +1,545 @@
 import { useState } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
 import {
-  CalendarDays,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  ExternalLink,
-  List,
-  RefreshCw,
-  Terminal,
-  Trash2,
-} from "lucide-react";
-import { ActionButton, Panel, StatusPill } from "@/components/ui/primitives";
+  ActionButton,
+  ConfirmDialog,
+  Dialog,
+  Field,
+  FieldInput,
+  FieldTextarea,
+  Notice,
+  NoticeMessage,
+  PageHeader,
+  Panel,
+  Segmented,
+  Skeleton,
+} from "@/components/ui/primitives";
+import { PlatformIcon } from "@/components/PlatformIcon";
+import { Lights } from "@/components/Lights";
 import {
+  JOB_STATUS_LABEL,
   JobLog,
+  MEDIA_STATUS_LABEL,
+  PLATFORM_LABEL,
   Post,
+  PublishJob,
   deletePost,
+  deployPost,
   fetchJobLogs,
   parseSQLiteDate,
   retryJob,
+  toDatetimeLocalValue,
+  updatePost,
 } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 interface QueueTabProps {
+  loading: boolean;
   posts: Post[];
   onRefresh: () => void;
+  onCompose: () => void;
 }
 
-export function QueueTab({ posts, onRefresh }: QueueTabProps) {
+const needsAttention = (p: Post) => p.status === "failed" || p.status === "partial";
+
+export function QueueTab({ loading, posts, onRefresh, onCompose }: QueueTabProps) {
   const [view, setView] = useState<"list" | "calendar">("list");
-  const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
-  const [jobLogs, setJobLogs] = useState<Record<string, JobLog[]>>({});
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<NoticeMessage | null>(null);
+  const [editing, setEditing] = useState<Post | null>(null);
+  const [publishing, setPublishing] = useState<Post | null>(null);
+  const [deleting, setDeleting] = useState<Post | null>(null);
 
-  const now = new Date();
-  const [calYear, setCalYear] = useState(now.getFullYear());
-  const [calMonth, setCalMonth] = useState(now.getMonth());
-
-  async function toggleLogs(jobId: string) {
-    if (expandedJobId === jobId) {
-      setExpandedJobId(null);
-      return;
-    }
-    setExpandedJobId(jobId);
-    try {
-      const res = await fetchJobLogs(jobId);
-      setJobLogs((prev) => ({ ...prev, [jobId]: res.logs }));
-    } catch {
-      setJobLogs((prev) => ({ ...prev, [jobId]: [] }));
-    }
-  }
-
-  async function handleRetry(jobId: string) {
-    setBusyId(jobId);
-    try {
-      await retryJob(jobId);
-      onRefresh();
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleDeletePost(postId: string) {
-    setBusyId(postId);
-    try {
-      await deletePost(postId);
-      onRefresh();
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  function prevMonth() {
-    if (calMonth === 0) {
-      setCalMonth(11);
-      setCalYear((y) => y - 1);
-    } else {
-      setCalMonth((m) => m - 1);
-    }
-  }
-
-  function nextMonth() {
-    if (calMonth === 11) {
-      setCalMonth(0);
-      setCalYear((y) => y + 1);
-    } else {
-      setCalMonth((m) => m + 1);
-    }
-  }
+  // API mengurutkan jadwal terjauh dulu; untuk yang akan tayang, yang terdekat lebih berguna.
+  const groups = [
+    { title: "Perlu perhatian", posts: posts.filter(needsAttention) },
+    {
+      title: "Akan tayang",
+      posts: posts.filter((p) => !needsAttention(p) && p.status !== "published").reverse(),
+    },
+    { title: "Sudah tayang", posts: posts.filter((p) => p.status === "published") },
+  ].filter((g) => g.posts.length > 0);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold">Publish Queue & Schedule</h2>
-          <p className="text-xs text-muted-foreground">
-            Status fan-out per platform secara real-time — retry terisolasi per kanal.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-md border border-border bg-card p-0.5">
-            <button
-              type="button"
-              onClick={() => setView("list")}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-mono text-xs ${
-                view === "list"
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              Queue
-            </button>
-            <button
-              type="button"
-              onClick={() => setView("calendar")}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-mono text-xs ${
-                view === "calendar"
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <CalendarDays className="h-3.5 w-3.5" />
-              Calendar
-            </button>
-          </div>
-          <StatusPill label={`${posts.length} POSTS`} muted />
-        </div>
-      </div>
+    <div>
+      <PageHeader title="Antrean">
+        <Segmented
+          label="Tampilan antrean"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "list", label: "Daftar" },
+            { value: "calendar", label: "Kalender" },
+          ]}
+        />
+      </PageHeader>
 
-      {view === "list" ? (
+      {notice && <Notice className="mb-6" message={notice} onClose={() => setNotice(null)} />}
+
+      {loading ? (
         <Panel className="divide-y divide-border">
-          {posts.length === 0 ? (
-            <div className="p-10 text-center">
-              <p className="text-sm font-medium">Antrean masih kosong</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Upload video di tab Composer untuk memulai publikasi fan-out.
-              </p>
-            </div>
-          ) : (
-            posts.map((post) => (
-              <div key={post.id} className="space-y-3 p-4">
-                <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium">{post.title}</span>
-                      <StatusPill
-                        label={post.status}
-                        muted={post.status !== "published"}
-                      />
-                      <StatusPill
-                        label={`media: ${post.media.status}`}
-                        muted={post.media.status !== "ready"}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3" />
-                        {parseSQLiteDate(post.scheduled_at).toLocaleString("id-ID")}
-                      </span>
-                      <span>{post.media.original_filename}</span>
-                      {post.media.width ? (
-                        <span>
-                          {post.media.width}×{post.media.height}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <ActionButton
-                    tone="ghost"
-                    compact
-                    disabled={busyId === post.id}
-                    onClick={() => handleDeletePost(post.id)}
-                    title="Hapus post"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </ActionButton>
-                </div>
-
-                {/* Per-platform jobs */}
-                <div className="space-y-2">
-                  {post.jobs.map((job) => (
-                    <div
-                      key={job.id}
-                      className="rounded-md border border-border bg-background p-2.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <StatusPill
-                            label={`${job.platform}: ${job.status}`}
-                            muted={job.status !== "published"}
-                          />
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {job.account_name}
-                          </span>
-                          {job.attempt_count > 0 && (
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              try {job.attempt_count}/{job.max_attempts}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          {job.platform_permalink && (
-                            <a
-                              href={job.platform_permalink}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 font-mono text-[11px] text-foreground hover:bg-muted"
-                            >
-                              <ExternalLink className="h-3 w-3" />
-                              Buka
-                            </a>
-                          )}
-                          <ActionButton
-                            tone="ghost"
-                            compact
-                            onClick={() => toggleLogs(job.id)}
-                          >
-                            <Terminal className="h-3 w-3" />
-                            Log
-                          </ActionButton>
-                          {(job.status === "failed" || job.last_error) && (
-                            <ActionButton
-                              tone="outline"
-                              compact
-                              disabled={busyId === job.id}
-                              onClick={() => handleRetry(job.id)}
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                              Retry
-                            </ActionButton>
-                          )}
-                        </div>
-                      </div>
-
-                      {job.last_error && (
-                        <div className="mt-2 font-mono text-[11px] text-muted-foreground">
-                          Last error: {job.last_error}
-                        </div>
-                      )}
-
-                      {expandedJobId === job.id && (
-                        <div className="mt-2.5 space-y-1 border-t border-border pt-2 font-mono text-[11px]">
-                          {(jobLogs[job.id] || []).length === 0 ? (
-                            <div className="text-muted-foreground">
-                              Belum ada log eksekusi untuk job ini.
-                            </div>
-                          ) : (
-                            (jobLogs[job.id] || []).map((lg) => (
-                              <div
-                                key={lg.id}
-                                className="flex items-start gap-2 text-muted-foreground"
-                              >
-                                <span className="shrink-0 opacity-60">
-                                  {parseSQLiteDate(lg.created_at).toLocaleTimeString("id-ID")}
-                                </span>
-                                <span className="shrink-0 uppercase text-foreground">
-                                  [{lg.level}]
-                                </span>
-                                <span className="break-all">{lg.message}</span>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center gap-5 p-4">
+              <Skeleton className="h-12 w-20" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <Skeleton className="h-5 w-3/5" />
+                <Skeleton className="h-4 w-2/5" />
               </div>
-            ))
-          )}
+              <Skeleton className="h-6 w-20 rounded-full" />
+            </div>
+          ))}
+        </Panel>
+      ) : view === "calendar" ? (
+        <CalendarGrid posts={posts} />
+      ) : posts.length === 0 ? (
+        <Panel className="flex flex-col items-center gap-4 px-6 py-16 text-center">
+          <p className="text-muted-foreground">Belum ada post di antrean.</p>
+          <ActionButton onClick={onCompose}>Buat post</ActionButton>
         </Panel>
       ) : (
-        <CalendarGrid
-          year={calYear}
-          month={calMonth}
-          posts={posts}
-          onPrev={prevMonth}
-          onNext={nextMonth}
+        <div className="space-y-8">
+          {groups.map((g) => (
+            <section key={g.title} aria-label={g.title}>
+              <h2 className="mb-3 text-sm text-muted-foreground">
+                {g.title} <span className="tabular-nums">({g.posts.length})</span>
+              </h2>
+              <Panel className="divide-y divide-border overflow-hidden">
+                {g.posts.map((post) => (
+                  <PostRow
+                    key={post.id}
+                    post={post}
+                    onRefresh={onRefresh}
+                    onNotice={setNotice}
+                    onEdit={() => setEditing(post)}
+                    onPublish={() => setPublishing(post)}
+                    onDelete={() => setDeleting(post)}
+                  />
+                ))}
+              </Panel>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {editing && (
+        <EditPostDialog
+          post={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            setNotice({ kind: "ok", text: "Perubahan disimpan." });
+            onRefresh();
+          }}
+        />
+      )}
+      {publishing && (
+        <ConfirmDialog
+          title={`Tayangkan "${publishing.title}" sekarang?`}
+          body="Video dikirim ke semua akun yang belum tayang. Ini tidak bisa dibatalkan dari zlftr."
+          action="Tayangkan sekarang"
+          tone="solid"
+          onClose={() => setPublishing(null)}
+          onConfirm={async () => {
+            await deployPost(publishing.id);
+            setNotice({ kind: "ok", text: `"${publishing.title}" sedang dikirim.` });
+            onRefresh();
+          }}
+        />
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={`Hapus "${deleting.title}"?`}
+          body="Jadwal, log, dan data performanya ikut terhapus. Video yang sudah tayang tetap ada di platformnya."
+          action="Hapus post"
+          onClose={() => setDeleting(null)}
+          onConfirm={async () => {
+            await deletePost(deleting.id);
+            setNotice({ kind: "ok", text: `"${deleting.title}" dihapus.` });
+            onRefresh();
+          }}
         />
       )}
     </div>
   );
 }
 
-function CalendarGrid({
-  year,
-  month,
-  posts,
-  onPrev,
-  onNext,
+function PostRow({
+  post,
+  onRefresh,
+  onNotice,
+  onEdit,
+  onPublish,
+  onDelete,
 }: {
-  year: number;
-  month: number;
-  posts: Post[];
-  onPrev: () => void;
-  onNext: () => void;
+  post: Post;
+  onRefresh: () => void;
+  onNotice: (n: NoticeMessage) => void;
+  onEdit: () => void;
+  onPublish: () => void;
+  onDelete: () => void;
 }) {
-  const firstDay = new Date(year, month, 1);
-  const startWeekday = firstDay.getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const at = parseSQLiteDate(post.scheduled_at);
+  const cleaned = post.media.status === "cleaned";
+  const unfinished = post.jobs.some((j) => j.status !== "published");
+  const canPublish =
+    !cleaned &&
+    post.media.status !== "failed" &&
+    post.jobs.some((j) => j.status === "pending" || j.status === "failed");
 
-  const byDay: Record<number, Post[]> = {};
-  for (const p of posts) {
-    const d = parseSQLiteDate(p.scheduled_at);
-    if (d.getFullYear() === year && d.getMonth() === month) {
-      const day = d.getDate();
-      byDay[day] = byDay[day] || [];
-      byDay[day].push(p);
+  return (
+    <details open={needsAttention(post)} className="group">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-5 gap-y-3 px-4 py-4 -outline-offset-2 hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
+        <time dateTime={at.toISOString()} className="w-20 shrink-0">
+          <span className="score block text-3xl">
+            {at.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}
+          </span>
+          <span className="mt-1 block text-xs text-muted-foreground">{dayLabel(at)}</span>
+        </time>
+        <span className="min-w-0 flex-1 basis-40">
+          <span className="block break-words font-medium leading-snug">{post.title}</span>
+          <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">
+            {post.media.original_filename}
+            {post.media.status !== "ready" && !cleaned
+              ? `, ${MEDIA_STATUS_LABEL[post.media.status].toLowerCase()}`
+              : ""}
+          </span>
+        </span>
+        <Lights jobs={post.jobs} />
+        <ChevronDown
+          aria-hidden
+          className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+        />
+      </summary>
+
+      <div className="border-t border-border bg-background/50 px-4 pb-4">
+        {post.media.error_message && (
+          <Notice className="mt-4" message={{ kind: "err", text: post.media.error_message }} />
+        )}
+        <ul className="divide-y divide-border">
+          {post.jobs.map((job) => (
+            <JobRow
+              key={job.id}
+              job={job}
+              cleaned={cleaned}
+              onRefresh={onRefresh}
+              onNotice={onNotice}
+            />
+          ))}
+        </ul>
+        {cleaned && unfinished && (
+          <p className="pb-3 text-[13px] text-muted-foreground">
+            File video sudah dihapus dari server. Unggah lagi lewat Buat post untuk mencoba ulang.
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+          {canPublish && (
+            <ActionButton compact onClick={onPublish}>
+              Tayangkan sekarang
+            </ActionButton>
+          )}
+          {unfinished && (
+            <ActionButton compact tone="outline" onClick={onEdit}>
+              Ubah
+            </ActionButton>
+          )}
+          <ActionButton compact tone="ghost" onClick={onDelete}>
+            Hapus
+          </ActionButton>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+function JobRow({
+  job,
+  cleaned,
+  onRefresh,
+  onNotice,
+}: {
+  job: PublishJob;
+  cleaned: boolean;
+  onRefresh: () => void;
+  onNotice: (n: NoticeMessage) => void;
+}) {
+  const [logs, setLogs] = useState<JobLog[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canRetry =
+    !cleaned && (job.status === "failed" || (job.status === "pending" && !!job.last_error));
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch (err) {
+      onNotice({ kind: "err", text: err instanceof Error ? err.message : "Tidak berhasil." });
+    } finally {
+      setBusy(false);
     }
   }
 
-  const monthLabel = firstDay.toLocaleDateString("id-ID", {
-    month: "long",
-    year: "numeric",
-  });
+  return (
+    <li className="py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="relative min-w-0 pl-8 text-sm">
+          <PlatformIcon platform={job.platform} className="absolute left-0 top-0.5" />
+          <span className="font-medium">{PLATFORM_LABEL[job.platform]}</span>{" "}
+          <span className="text-muted-foreground">{job.account_name}</span>
+          <span
+            className={cn(
+              "block text-[13px]",
+              job.status === "failed" ? "text-nolift" : "text-muted-foreground"
+            )}
+          >
+            {JOB_STATUS_LABEL[job.status]}
+            {job.attempt_count > 1 && `, percobaan ${job.attempt_count} dari ${job.max_attempts}`}
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          {job.platform_permalink && (
+            <a
+              href={job.platform_permalink}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[13px] font-medium hover:bg-muted"
+            >
+              Lihat video
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+          <ActionButton
+            tone="ghost"
+            compact
+            disabled={busy}
+            aria-expanded={logs !== null}
+            onClick={() =>
+              logs ? setLogs(null) : run(async () => setLogs((await fetchJobLogs(job.id)).logs))
+            }
+          >
+            {logs ? "Tutup log" : "Log"}
+          </ActionButton>
+          {canRetry && (
+            <ActionButton
+              tone="outline"
+              compact
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await retryJob(job.id);
+                  onRefresh();
+                })
+              }
+            >
+              Coba lagi
+            </ActionButton>
+          )}
+        </div>
+      </div>
+      {job.last_error && <p className="mt-1.5 break-words text-[13px]">{job.last_error}</p>}
+      {logs && (
+        <ul className="mt-3 max-h-60 space-y-1 overflow-y-auto rounded-md bg-muted p-3 font-mono text-xs">
+          {logs.length === 0 && <li className="text-muted-foreground">Belum ada log.</li>}
+          {logs.map((lg) => (
+            <li key={lg.id} className="flex gap-3">
+              <span className="shrink-0 text-muted-foreground">
+                {parseSQLiteDate(lg.created_at).toLocaleTimeString("id-ID")}
+              </span>
+              <span className={cn("min-w-0 break-words", lg.level === "error" && "text-nolift")}>
+                {lg.message}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
 
-  const cells: (number | null)[] = [];
-  for (let i = 0; i < startWeekday; i++) cells.push(null);
-  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+function dayLabel(d: Date): string {
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(d) - start(new Date())) / 86_400_000);
+  if (diff === 0) return "Hari ini";
+  if (diff === 1) return "Besok";
+  if (diff === -1) return "Kemarin";
+  return d.toLocaleDateString("id-ID", { weekday: "short", day: "numeric", month: "short" });
+}
+
+function EditPostDialog({
+  post,
+  onClose,
+  onSaved,
+}: {
+  post: Post;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [initialTime] = useState(() => toDatetimeLocalValue(parseSQLiteDate(post.scheduled_at)));
+  const [title, setTitle] = useState(post.title);
+  const [caption, setCaption] = useState(post.caption);
+  const [hashtags, setHashtags] = useState(post.hashtags);
+  const [scheduledAt, setScheduledAt] = useState(initialTime);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    const timeChanged = scheduledAt !== initialTime;
+    if (timeChanged && new Date(scheduledAt) <= new Date()) {
+      setError("Jadwal sudah lewat. Pilih waktu yang akan datang.");
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      await updatePost(post.id, {
+        title: title.trim(),
+        caption,
+        hashtags,
+        scheduled_at: timeChanged ? new Date(scheduledAt).toISOString() : undefined,
+      });
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Perubahan tidak tersimpan.");
+      setSaving(false);
+    }
+  }
 
   return (
-    <Panel className="p-4">
-      <div className="mb-4 flex items-center justify-between">
-        <span className="font-mono text-sm font-semibold capitalize">
-          {monthLabel}
-        </span>
-        <div className="flex items-center gap-1">
-          <ActionButton tone="outline" compact onClick={onPrev}>
-            <ChevronLeft className="h-3.5 w-3.5" />
+    <Dialog title="Ubah post" onClose={onClose} className="max-w-lg">
+      <form onSubmit={handleSave} className="space-y-4">
+        <Field label="Judul">
+          <FieldInput required value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+        <Field label="Caption">
+          <FieldTextarea value={caption} onChange={(e) => setCaption(e.target.value)} />
+        </Field>
+        <Field label="Hashtag">
+          <FieldInput value={hashtags} onChange={(e) => setHashtags(e.target.value)} />
+        </Field>
+        {post.jobs.some((j) => j.status === "pending") && (
+          <Field label="Waktu tayang">
+            <FieldInput
+              type="datetime-local"
+              required
+              value={scheduledAt}
+              onChange={(e) => setScheduledAt(e.target.value)}
+            />
+          </Field>
+        )}
+        {error && <Notice message={{ kind: "err", text: error }} />}
+        <div className="flex justify-end gap-2 pt-2">
+          <ActionButton tone="ghost" compact onClick={onClose}>
+            Batal
           </ActionButton>
-          <ActionButton tone="outline" compact onClick={onNext}>
-            <ChevronRight className="h-3.5 w-3.5" />
+          <ActionButton type="submit" compact disabled={saving || !title.trim()}>
+            Simpan perubahan
+          </ActionButton>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function CalendarGrid({ posts }: { posts: Post[] }) {
+  const today = new Date();
+  const [month, setMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
+  const shift = (by: number) => setMonth((m) => new Date(m.getFullYear(), m.getMonth() + by, 1));
+
+  // Pekan dimulai hari Senin
+  const lead = (month.getDay() + 6) % 7;
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const days = Array.from(
+    { length: daysInMonth },
+    (_, i) => new Date(month.getFullYear(), month.getMonth(), i + 1)
+  );
+  const postsOn = (day: Date) =>
+    posts
+      .filter((p) => parseSQLiteDate(p.scheduled_at).toDateString() === day.toDateString())
+      .reverse();
+
+  return (
+    <div>
+      <div className="mb-4 flex items-center justify-between">
+        <h2 className="text-lg">
+          {month.toLocaleDateString("id-ID", { month: "long", year: "numeric" })}
+        </h2>
+        <div className="flex gap-1">
+          <ActionButton tone="outline" compact aria-label="Bulan sebelumnya" onClick={() => shift(-1)}>
+            <ChevronLeft className="h-4 w-4" />
+          </ActionButton>
+          <ActionButton tone="outline" compact aria-label="Bulan berikutnya" onClick={() => shift(1)}>
+            <ChevronRight className="h-4 w-4" />
           </ActionButton>
         </div>
       </div>
 
-      <div className="grid grid-cols-7 gap-1 text-center font-mono text-[10px] uppercase text-muted-foreground">
-        {["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"].map((d) => (
-          <div key={d} className="py-1">
-            {d}
-          </div>
-        ))}
-      </div>
-
-      <div className="mt-1 grid grid-cols-7 gap-1">
-        {cells.map((day, idx) => (
-          <div
-            key={idx}
-            className={`min-h-[84px] rounded-md border p-1.5 ${
-              day
-                ? "border-border bg-background"
-                : "border-transparent bg-transparent"
-            }`}
+      {/* Di ponsel tujuh kolom terlalu sempit, jadi hanya hari yang berisi post yang tampil */}
+      <ol className="md:grid md:grid-cols-7 md:gap-px md:overflow-hidden md:rounded-lg md:border md:border-border md:bg-border">
+        {["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"].map((d) => (
+          <li
+            key={d}
+            aria-hidden
+            className="hidden bg-card px-2 py-2 text-xs text-muted-foreground md:block"
           >
-            {day && (
-              <>
-                <div className="font-mono text-[11px] text-muted-foreground">
-                  {day}
-                </div>
-                <div className="mt-1 space-y-1">
-                  {(byDay[day] || []).map((p) => (
-                    <div
-                      key={p.id}
-                      title={`${p.title} (${p.status})`}
-                      className="truncate rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-foreground"
-                    >
-                      {p.title}
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+            {d}
+          </li>
         ))}
-      </div>
-    </Panel>
+        {lead > 0 && (
+          <li
+            aria-hidden
+            className="hidden bg-background md:block"
+            style={{ gridColumn: `span ${lead}` }}
+          />
+        )}
+        {days.map((day) => {
+          const list = postsOn(day);
+          const isToday = day.toDateString() === today.toDateString();
+          return (
+            <li
+              key={day.getDate()}
+              className={cn(
+                "min-w-0 gap-4 border-b border-border bg-background py-3 md:block md:min-h-[104px] md:border-0 md:p-2",
+                list.length ? "flex" : "hidden"
+              )}
+            >
+              <span
+                className={cn(
+                  "score flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-base",
+                  isToday ? "bg-foreground text-background" : "text-muted-foreground"
+                )}
+              >
+                {day.getDate()}
+              </span>
+              <ul className="min-w-0 flex-1 space-y-1 md:mt-1">
+                {list.map((p) => (
+                  <li
+                    key={p.id}
+                    title={p.title}
+                    className={cn(
+                      "truncate rounded px-1.5 py-1 text-xs",
+                      needsAttention(p)
+                        ? "bg-nolift font-medium text-background"
+                        : p.status === "published"
+                          ? "bg-foreground font-medium text-background"
+                          : "bg-muted"
+                    )}
+                  >
+                    {parseSQLiteDate(p.scheduled_at).toLocaleTimeString("id-ID", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}{" "}
+                    {p.title}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        })}
+      </ol>
+      {!days.some((d) => postsOn(d).length > 0) && (
+        <p className="py-8 text-center text-sm text-muted-foreground md:hidden">
+          Tidak ada post di bulan ini.
+        </p>
+      )}
+    </div>
   );
 }

@@ -76,6 +76,8 @@ zlftr/
 │   │   ├── sqlite.go               # Koneksi SQLite WAL + busy_timeout
 │   │   └── migrations/
 │   │       └── 001_init.sql        # Skema tabel awal
+│   ├── mcpserver/
+│   │   └── server.go               # Tool MCP (stdio, `zlftr mcp`) di atas REST API
 │   ├── media/
 │   │   └── ffmpeg.go               # Wrapper ffprobe & ffmpeg (H.264/AAC 9:16)
 │   ├── storage/
@@ -232,9 +234,9 @@ flowchart LR
 
 ### Strategi Auto-Cleanup Storage
 
-1. **Hapus proaktif oleh `cleaner.go`**: Begitu seluruh `publish_jobs` yang merujuk pada `media_asset_id` mencapai status `published` (atau `failed` permanen melewati `max_attempts`), worker menghapus file di `/tmp/zlftr` dan memanggil `DeleteObject` ke Cloudflare R2, lalu menandai `media_assets.status = 'cleaned'`.
+1. **Hapus proaktif oleh `cleaner.go`**: Begitu seluruh `publish_jobs` yang merujuk pada `media_asset_id` mencapai status `published` (atau sudah `failed` lebih dari 7 hari, supaya job gagal masih bisa dicoba lagi), worker menghapus file di `/tmp/zlftr` dan memanggil `DeleteObject` ke Cloudflare R2, lalu menandai `media_assets.status = 'cleaned'`.
 
-2. **Jaring pengaman (Safety Net)**: Pasang **Cloudflare R2 Object Lifecycle Rule** dengan aturan *expire object after 24 hours* pada prefix `staging/` agar tidak ada file yatim (*orphan*) apabila server sempat mati mendadak.
+2. **Jaring pengaman (Safety Net)**: Pasang **Cloudflare R2 Object Lifecycle Rule** dengan aturan *expire object after 30 days* pada prefix `staging/` (harus lebih lama dari jadwal terjauh dan dari masa simpan 7 hari di atas) agar tidak ada file yatim (*orphan*) apabila server sempat mati mendadak.
 
 ## 6. Kontrak REST API & Event Stream
 
@@ -286,6 +288,6 @@ flowchart LR
 
 2. **Phase 2 — Pipeline Publish Pertama**: Implementasi OAuth + adaptor **YouTube** dan **Instagram Reels** (karena keduanya langsung bisa publish ke publik tanpa audit panjang), lengkap dengan polling container dan auto-cleanup.
 
-3. **Phase 3 — TikTok & Dashboard UI**: Tambah adaptor **TikTok** (mode `SELF_ONLY` sampai audit lolos), UI preview video 9:16, antrean live via SSE, dan kalender jadwal bertema monochrome GitHub Dark.
+3. **Phase 3 — TikTok & Dashboard UI**: Tambah adaptor **TikTok** (mode `SELF_ONLY` sampai audit lolos), UI preview video 9:16, antrean live via SSE, dan kalender jadwal bertema monokrom metalik (gelap dan terang).
 
 4. **Phase 4 — Hardening & Packaging**: Notifikasi gagal/sukses (Telegram/Webhook), Dockerfile multi-stage + Caddy reverse proxy HTTPS, serta GitHub Actions release build.

@@ -1,25 +1,63 @@
+@import "@fontsource-variable/archivo/wdth.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  /* GitHub Dark Monochrome tokens kompatibel dengan shadcn/ui */
-  :root,
-  .dark {
-    --background: 215 28% 7%;       /* #0d1117 */
-    --foreground: 210 31% 91%;      /* #e6edf3 */
-    --card: 215 21% 11%;            /* #161b22 */
-    --card-foreground: 210 31% 91%; /* #e6edf3 */
-    --muted: 215 19% 15%;           /* #1f242c */
-    --muted-foreground: 212 9% 58%; /* #8b949e */
-    --primary: 210 31% 91%;         /* monochrome crisp white */
-    --primary-foreground: 215 28% 7%;
-    --secondary: 215 19% 15%;
-    --secondary-foreground: 210 31% 91%;
-    --border: 212 12% 21%;          /* #30363d */
-    --input: 212 12% 21%;
-    --ring: 212 9% 58%;
+  /* Monokrom metalik: perak di terang, hitam pekat di gelap. Token kompatibel dengan shadcn/ui */
+  :root {
+    color-scheme: light;
+    --background: 0 0% 93%;
+    --foreground: 0 0% 7%;
+    --card: 0 0% 99%;
+    --card-foreground: 0 0% 7%;
+    --muted: 0 0% 88%;
+    --muted-foreground: 0 0% 34%;
+    --primary: 0 0% 9%;
+    --primary-foreground: 0 0% 98%;
+    --secondary: 0 0% 88%;
+    --secondary-foreground: 0 0% 7%;
+    --border: 0 0% 79%;
+    --input: 0 0% 68%;
+    --ring: 0 0% 7%;
+    --nolift: 2 75% 42%;            /* merah lampu juri, hanya untuk gagal */
+    --metal: linear-gradient(180deg, #4c4c4c, #262626 46%, #141414 54%, #303030);
+    --metal-edge: rgb(255 255 255 / 0.28);
+    --metal-hover: brightness(1.3);
+    --panel: linear-gradient(180deg, #fff, #f5f5f5);
+    --bezel: #8a8a8a;
+    --bezel-lit: #1f1f1f;
+    --lamp-off: #d0d0d0;
+    --lamp-shade: rgb(0 0 0 / 0.3);
     --radius: 0.5rem;
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .dark {
+    color-scheme: dark;
+    --background: 0 0% 0%;
+    --foreground: 0 0% 93%;
+    --card: 0 0% 5%;
+    --card-foreground: 0 0% 93%;
+    --muted: 0 0% 11%;
+    --muted-foreground: 0 0% 62%;
+    --primary: 0 0% 93%;
+    --primary-foreground: 0 0% 4%;
+    --secondary: 0 0% 11%;
+    --secondary-foreground: 0 0% 93%;
+    --border: 0 0% 17%;
+    --input: 0 0% 24%;
+    --ring: 0 0% 93%;
+    --nolift: 2 100% 67%;
+    --metal: linear-gradient(180deg, #fafafa, #cfcfcf 46%, #b4b4b4 54%, #e4e4e4);
+    --metal-edge: #fff;
+    --metal-hover: brightness(0.88);
+    --panel: linear-gradient(180deg, #151515, #0b0b0b 140px);
+    --bezel: #707070;
+    --bezel-lit: #707070;
+    --lamp-off: #141414;
+    --lamp-shade: #000;
   }
 
   * {
@@ -28,5 +66,237 @@
 
   body {
     @apply bg-background text-foreground font-sans;
+  }
+
+  h1,
+  h2 {
+    font-stretch: 118%;
+    @apply font-semibold tracking-tight;
+  }
+
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-ring;
+  }
+
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.7);
+  }
+
+  dialog[open] {
+    transition:
+      opacity 240ms var(--ease),
+      transform 240ms var(--ease);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(16px) scale(0.98);
+    }
+  }
+
+  /* Browser lama membuka tanpa animasi */
+  details {
+    interpolate-size: allow-keywords;
+  }
+  details::details-content {
+    block-size: 0;
+    overflow-y: clip;
+    transition:
+      block-size 300ms var(--ease),
+      content-visibility 300ms allow-discrete;
+  }
+  details[open]::details-content {
+    block-size: auto;
+  }
+}
+
+@layer utilities {
+  .metal {
+    background: var(--metal);
+    box-shadow: inset 0 1px 0 var(--metal-edge);
+    @apply text-primary-foreground;
+  }
+  .metal:hover {
+    filter: var(--metal-hover);
+  }
+  .metal-text {
+    background: var(--metal);
+    background-clip: text;
+    color: transparent;
+  }
+  .panel {
+    background: var(--panel);
+  }
+
+  /* Lampu menyala memakai warna yang sama di kedua tema, supaya "putih = tayang" selalu benar */
+  .lamp {
+    border: 2px solid var(--bezel);
+    background: var(--lamp-off);
+    box-shadow: inset 0 2px 4px var(--lamp-shade);
+  }
+  .lamp-busy {
+    border-color: var(--bezel-lit);
+    background: #707070;
+  }
+  .lamp-on {
+    border-color: var(--bezel-lit);
+    background: radial-gradient(circle at 35% 28%, #fff 20%, #e2e2e2 55%, #a6a6a6);
+    box-shadow: none;
+  }
+  .lamp-failed {
+    border-color: var(--bezel-lit);
+    background: radial-gradient(circle at 35% 28%, #ff8d84, #f0473d 50%, #b8231b);
+    box-shadow: none;
+    color: #1a0000;
+  }
+
+  .enter {
+    animation: enter 320ms var(--ease);
+  }
+
+  /* Lampu juri menyala */
+  .light-on {
+    animation: light-on 420ms var(--ease) backwards;
+  }
+
+  .grow-up {
+    transform-origin: bottom;
+    animation: grow-up 500ms var(--ease) backwards;
+  }
+
+  /* Muncul setelah 150 ms, supaya pemuatan cepat tidak berkedip */
+  .shimmer {
+    background: linear-gradient(
+        100deg,
+        transparent 30%,
+        hsl(var(--foreground) / 0.13) 50%,
+        transparent 70%
+      )
+      hsl(var(--muted));
+    background-size: 250% 100%;
+    animation:
+      shimmer 1.5s linear infinite,
+      appear 200ms 150ms backwards;
+  }
+
+  /* Angka papan skor: rapat dan sejajar */
+  .score {
+    font-stretch: 75%;
+    font-variant-numeric: tabular-nums;
+    @apply font-semibold leading-none;
+  }
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+@keyframes light-on {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  60% {
+    box-shadow: 0 0 0 7px hsl(var(--foreground) / 0.14);
+  }
+}
+@keyframes grow-up {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 110% 0;
+  }
+  to {
+    background-position: -10% 0;
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.driver-popover.zlftr-tour {
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 18px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 10px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+}
+.zlftr-tour * {
+  font-family: inherit;
+}
+.driver-popover.zlftr-tour .driver-popover-title {
+  font-family: inherit;
+  font-size: 17px;
+  font-stretch: 118%;
+  font-weight: 600;
+}
+.driver-popover.zlftr-tour .driver-popover-description {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  color: hsl(var(--muted-foreground));
+}
+.zlftr-tour .driver-popover-progress-text,
+.zlftr-tour .driver-popover-close-btn {
+  color: hsl(var(--muted-foreground));
+}
+.zlftr-tour .driver-popover-close-btn:hover,
+.zlftr-tour .driver-popover-close-btn:focus {
+  color: hsl(var(--foreground));
+}
+.driver-popover.zlftr-tour .driver-popover-footer button {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: hsl(var(--foreground));
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-shadow: none;
+}
+.driver-popover.zlftr-tour .driver-popover-footer .driver-popover-next-btn {
+  background: var(--metal);
+  color: hsl(var(--primary-foreground));
+}
+.zlftr-tour .driver-popover-arrow {
+  border-color: hsl(var(--card));
+}
+.zlftr-tour .driver-popover-arrow-side-left {
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  border-top-color: transparent;
+}
+.zlftr-tour .driver-popover-arrow-side-right {
+  border-left-color: transparent;
+  border-bottom-color: transparent;
+  border-top-color: transparent;
+}
+.zlftr-tour .driver-popover-arrow-side-top {
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  border-left-color: transparent;
+}
+.zlftr-tour .driver-popover-arrow-side-bottom {
+  border-left-color: transparent;
+  border-top-color: transparent;
+  border-right-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  details::details-content {
+    transition: none !important;
   }
 }

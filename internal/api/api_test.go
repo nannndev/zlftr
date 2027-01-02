@@ -180,8 +180,8 @@ func (s *stubMetricsProvider) IsConfigured() bool { return true }
 func (s *stubMetricsProvider) AuthURL(string) (string, error) {
 	return "https://example.com", nil
 }
-func (s *stubMetricsProvider) ExchangeCode(context.Context, string) (platform.TokenBundle, error) {
-	return platform.TokenBundle{}, nil
+func (s *stubMetricsProvider) ExchangeCode(context.Context, string) ([]platform.TokenBundle, error) {
+	return nil, nil
 }
 func (s *stubMetricsProvider) RefreshToken(context.Context, string, string) (platform.TokenBundle, error) {
 	return platform.TokenBundle{}, nil
